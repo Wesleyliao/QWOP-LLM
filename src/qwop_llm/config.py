@@ -19,7 +19,12 @@ GAME_KEYS: frozenset[str] = frozenset("qwop")
 
 
 def resolve_api_key(explicit: str | None = None) -> str | None:
-    return explicit or os.environ.get("QWOP_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    return (
+        explicit
+        or os.environ.get("QWOP_LLM_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or os.environ.get("GOOGLE_API_KEY")
+    )
 
 
 @dataclass(frozen=True)
@@ -34,7 +39,7 @@ class Config:
     max_episode_secs: float = 120.0
 
     # --- models / api ---
-    api_base_url: str = "https://api.openai.com/v1"
+    api_base_url: str = "https://api.openai.com/v1/"
     api_key: str | None = None
     actor_model: str = "gpt-4o"
     learner_model: str = "gpt-4o"
@@ -61,7 +66,7 @@ class Config:
 
     @property
     def plan_every_slots(self) -> int:
-        return self.plan_every_ms // self.control_ms
+        return max(1, self.plan_every_ms // self.control_ms)
 
     @property
     def initial_queue_slots(self) -> int:

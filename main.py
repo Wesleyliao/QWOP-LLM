@@ -45,6 +45,20 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--policy", type=Path, default=Path("POLICY.md"))
     run.add_argument("--runs-dir", type=Path, default=Path("runs"))
     run.add_argument(
+        "--plan-every-ms", type=int, default=None,
+        help="Override actor request cadence in ms (e.g. raise this to stay "
+             "under free-tier API rate limits)",
+    )
+    run.add_argument(
+        "--plan-delay-ms", type=int, default=None,
+        help="Override how far ahead plans start in ms; should exceed actor "
+             "latency or plans will land stale",
+    )
+    run.add_argument(
+        "--max-episode-secs", type=float, default=None,
+        help="Override the per-episode timeout in seconds",
+    )
+    run.add_argument(
         "--no-learning", dest="learning_enabled", action="store_false",
         help="Skip the after-episode learner; keep the policy fixed",
     )
@@ -75,8 +89,19 @@ def main(argv: list[str] | None = None) -> int:
         learning_enabled=args.learning_enabled,
         policy_path=args.policy,
         runs_dir=args.runs_dir,
-        game_port=args.game_port,
         chrome_binary=args.chrome_binary,
+        **(
+            {"plan_every_ms": args.plan_every_ms}
+            if args.plan_every_ms is not None else {}
+        ),
+        **(
+            {"plan_delay_ms": args.plan_delay_ms}
+            if args.plan_delay_ms is not None else {}
+        ),
+        **(
+            {"max_episode_secs": args.max_episode_secs}
+            if args.max_episode_secs is not None else {}
+        ),
     )
     problems = config.validate()
     if problems:
