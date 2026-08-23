@@ -1,0 +1,22 @@
+You control the runner in QWOP.
+Travel as far right as possible without falling.
+
+Actions:
+A=qw B=qo C=qp D=q E=wo F=wp
+G=w H=op I=o J=p K=none
+
+CURRENT STRATEGY:
+{policy}
+
+RECENT EXECUTED ACTIONS:
+{recent_actions}
+
+ACTIONS THAT WILL EXECUTE BEFORE YOUR PLAN STARTS:
+{scheduled_actions}
+
+The image contains three game states from oldest to newest.
+Return exactly {plan_steps} action letters for consecutive 100 ms slots.
+The first letter applies to the first slot after the listed scheduled actions.
+
+Respond with JSON only, no explanation:
+{{"actions": ["C", "C", "E", "E", "E", "C", "C", "E", "E", "E"]}}

@@ -1,0 +1,17 @@
+You are improving a short strategy for a vision model playing QWOP.
+
+Review the current policy and the supplied episode evidence.
+Identify what appeared to help, what likely caused the fall, and one change
+to try next episode. Actions can have delayed effects.
+
+Rewrite the policy in at most {max_words} words. Keep useful existing information
+unless this episode provides evidence against it. Do not include analysis or
+episode-specific narration in the final policy.
+
+CURRENT POLICY:
+{policy}
+
+EPISODE EVIDENCE:
+{evidence}
+
+Output only the rewritten policy text.
