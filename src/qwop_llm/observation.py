@@ -1,4 +1,11 @@
-"""Frame ring buffer and three-pane composite for the actor (section 6.1)."""
+"""Frame ring buffer and annotated image panes for the actor (section 6.1).
+
+The game camera keeps the athlete near the horizontal center of the canvas,
+so each pane crops a square around the center instead of shipping the full
+wide frame. Panes are annotated with their relative time and the action
+that was active during that interval, and sent as separate images: three
+roughly square images resolve limbs far better than one wide strip.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +13,9 @@ import io
 from collections import deque
 from dataclasses import dataclass
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
-from .config import Config
+from .config import INDEX_TO_LETTER, Config
 from .environment import Frame, GameState
 
 
@@ -36,46 +43,57 @@ class ObservationBuffer:
     def latest(self) -> Observation | None:
         return self._obs[-1] if self._obs else None
 
-    def frames_for_offsets(self, offsets_ms: tuple[int, ...]) -> list[Frame]:
-        """One frame per millisecond offset relative to the newest observation.
+    def observations_for_offsets(
+        self, offsets_ms: tuple[int, ...]
+    ) -> list[Observation] | None:
+        """One observation per millisecond offset, oldest -> newest.
 
-        Early in an episode the requested history does not exist yet; clamp to
-        the oldest available frame so the composite always has all panes.
+        Returns None until every offset resolves to a distinct slot: the
+        first request of an episode would otherwise repeat the same early
+        frame in all panes and teach the model nothing about motion.
         """
         if not self._obs:
-            return []
+            return None
         by_slot = {obs.slot: obs for obs in self._obs}
         slots = sorted(by_slot)
         newest_slot = slots[-1]
-        frames: list[Frame] = []
+        chosen: list[Observation] = []
         for offset_ms in offsets_ms:
             target_slot = newest_slot + offset_ms // self.config.control_ms
             eligible = [slot for slot in slots if slot <= target_slot]
-            chosen = eligible[-1] if eligible else slots[0]
-            frames.append(by_slot[chosen].frame)
-        return frames
+            if not eligible:
+                return None
+            chosen.append(by_slot[eligible[-1]])
+        if len({obs.slot for obs in chosen}) != len(offsets_ms):
+            return None
+        return chosen
 
 
-def build_composite(
-    frames: list[Frame],
-    pane_height: int = 360,
-    gap: int = 8,
-    background: tuple[int, int, int] = (24, 24, 24),
-) -> bytes:
-    """Lay out panes left to right, oldest to newest, as PNG bytes."""
-    if not frames:
-        raise ValueError("build_composite needs at least one frame")
-    panes: list[Image.Image] = []
-    for frame in frames:
-        image = Image.open(io.BytesIO(frame.png)).convert("RGB")
-        width = max(1, round(image.width * pane_height / image.height))
-        panes.append(image.resize((width, pane_height)))
-    total_width = sum(pane.width for pane in panes) + gap * (len(panes) - 1)
-    canvas = Image.new("RGB", (total_width, pane_height), background)
-    x = 0
-    for pane in panes:
-        canvas.paste(pane, (x, 0))
-        x += pane.width + gap
-    buf = io.BytesIO()
-    canvas.save(buf, "PNG")
-    return buf.getvalue()
+def build_panes(
+    observations: list[Observation],
+    offsets_ms: tuple[int, ...],
+    pane_size: tuple[int, int] = (320, 320),
+) -> list[bytes]:
+    """Crop, resize, and annotate one PNG per observation, oldest -> newest.
+
+    The crop is a centered square: the game camera tracks the athlete, so
+    the interesting region stays near the horizontal center of the canvas.
+    """
+    if len(observations) != len(offsets_ms):
+        raise ValueError("need one offset per observation")
+    panes: list[bytes] = []
+    for obs, offset_ms in zip(observations, offsets_ms):
+        image = Image.open(io.BytesIO(obs.frame.png)).convert("RGB")
+        side = min(image.width, image.height)
+        left = (image.width - side) // 2
+        top = (image.height - side) // 2
+        pane = image.crop((left, top, left + side, top + side)).resize(pane_size)
+        draw = ImageDraw.Draw(pane)
+        label = f"t{offset_ms:+d}ms  act={INDEX_TO_LETTER[obs.action_index]}"
+        bbox = draw.textbbox((0, 0), label)
+        draw.rectangle((0, 0, bbox[2] + 8, bbox[3] + 6), fill=(0, 0, 0))
+        draw.text((4, 2), label, fill=(255, 255, 80))
+        buf = io.BytesIO()
+        pane.save(buf, "PNG")
+        panes.append(buf.getvalue())
+    return panes

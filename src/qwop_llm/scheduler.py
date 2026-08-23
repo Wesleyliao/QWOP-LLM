@@ -114,9 +114,12 @@ class ActionScheduler:
         """Install a future plan; reject anything stale, malformed, or late."""
         if episode_id != self.episode_id:
             return self._reject("stale_episode")
-        if len(action_indices) != self.config.plan_steps:
+        if len(action_indices) != self.config.plan_coverage_slots:
             return self._reject("bad_length")
-        if any(not isinstance(a, int) or not 0 <= a < len(ACTION_KEYS) for a in action_indices):
+        if any(
+            not isinstance(a, int) or not 0 <= a < len(ACTION_KEYS)
+            for a in action_indices
+        ):
             return self._reject("bad_label")
         # The target slot must still be in the future (section 5.2).
         if target_slot <= self.current_slot:
@@ -132,19 +135,23 @@ class ActionScheduler:
     def request_due(self) -> bool:
         return self.current_slot >= self._next_request_slot
 
-    def mark_request_sent(self) -> int:
+    def mark_request_sent(self, extra_delay_slots: int = 0) -> int:
         """Arm the cadence timer and return the target slot for the next plan."""
-        target_slot = self.next_target_slot()
+        target_slot = self.next_target_slot(extra_delay_slots)
         self._next_request_slot = self.current_slot + self.config.plan_every_slots
         return target_slot
 
-    def next_target_slot(self) -> int:
+    def next_target_slot(self, extra_delay_slots: int = 0) -> int:
         """First slot a plan requested right now would apply to.
 
-        Slots up to the target keep executing the already-scheduled queue while
-        the model thinks, so plans never retroactively overwrite committed slots.
+        The runner raises `extra_delay_slots` above the configured floor
+        when observed actor latency demands it (section 5.1: plans must
+        start after the answer can plausibly arrive). Slots up to the
+        target keep executing the already-scheduled queue while the model
+        thinks, so plans never retroactively overwrite committed slots.
         """
-        return self.current_slot + self.config.plan_delay_slots + 1
+        delay = max(self.config.plan_delay_slots, extra_delay_slots)
+        return self.current_slot + delay + 1
 
     def scheduled_before(self, target_slot: int) -> list[tuple[int, int]]:
         """Already-scheduled actions that will execute before the plan starts."""

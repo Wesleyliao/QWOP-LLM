@@ -4,9 +4,11 @@
     python main.py run --episodes 10
 
 Starts the local game in Chrome, runs the realtime actor loop at 100 ms per
-action, records every episode, and (optionally) rewrites POLICY.md between
-episodes. Requires QWOP_LLM_API_KEY or OPENAI_API_KEY unless overridden via
---api-key-env is not used; pass the key through the environment.
+action, records every episode, and (optionally) runs the gated
+incumbent/challenger learner between episodes. The API key is optional:
+point --api-base-url at any OpenAI-compatible server (Google's
+generativelanguage.googleapis.com/v1beta/openai/ works with GOOGLE_API_KEY,
+keyless local servers work with no key at all).
 """
 
 from __future__ import annotations
@@ -32,7 +34,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--episodes", type=int, default=10)
     run.add_argument("--actor-model", default="gpt-4o")
     run.add_argument("--learner-model", default="gpt-4o")
-    run.add_argument("--api-base-url", default="https://api.openai.com/v1")
+    run.add_argument(
+        "--api-base-url", default="https://api.openai.com/v1/",
+        help="OpenAI-compatible chat-completions base URL",
+    )
     run.add_argument(
         "--headless", action="store_true",
         help="Run Chrome headless (experimental: the game engine keeps poor "
@@ -40,9 +45,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument(
         "--no-frames", dest="save_frames", action="store_false",
-        help="Do not write frame PNGs to disk (composites still captured)",
+        help="Do not write frame PNGs to disk; incompatible with --learning "
+             "because the learner needs the screenshots",
     )
-    run.add_argument("--policy", type=Path, default=Path("POLICY.md"))
+    run.add_argument(
+        "--policy", type=Path, default=Path("POLICY.md"),
+        help="Seed policy; the run keeps its own live copy under its run dir",
+    )
     run.add_argument("--runs-dir", type=Path, default=Path("runs"))
     run.add_argument(
         "--plan-every-ms", type=int, default=None,
@@ -51,12 +60,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument(
         "--plan-delay-ms", type=int, default=None,
-        help="Override how far ahead plans start in ms; should exceed actor "
-             "latency or plans will land stale",
+        help="Floor for how far ahead plans start in ms; the runner raises "
+             "this automatically above observed actor latency",
     )
     run.add_argument(
         "--max-episode-secs", type=float, default=None,
         help="Override the per-episode timeout in seconds",
+    )
+    run.add_argument(
+        "--eval-episodes", type=int, default=None,
+        help="Episodes a challenger policy gets to prove itself (default 2)",
     )
     run.add_argument(
         "--no-learning", dest="learning_enabled", action="store_false",
@@ -70,14 +83,32 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    api_key = resolve_api_key()
-    if not api_key:
+    if args.episodes > 1 and not args.save_frames and args.learning_enabled:
         print(
-            "error: set QWOP_LLM_API_KEY or OPENAI_API_KEY in the environment "
-            "(or point --api-base-url at a keyless-compatible server)",
+            "error: --no-frames cannot be combined with learning; the learner "
+            "needs episode screenshots as evidence",
             file=sys.stderr,
         )
         return 2
+
+    # The key is optional: keyless OpenAI-compatible servers are supported.
+    api_key = resolve_api_key()
+    if not api_key:
+        print(
+            "note: no API key found (QWOP_LLM_API_KEY / OPENAI_API_KEY / "
+            "GOOGLE_API_KEY); continuing without an Authorization header "
+            "for a keyless-compatible server"
+        )
+
+    overrides = {}
+    if args.plan_every_ms is not None:
+        overrides["plan_every_ms"] = args.plan_every_ms
+    if args.plan_delay_ms is not None:
+        overrides["plan_delay_ms"] = args.plan_delay_ms
+    if args.max_episode_secs is not None:
+        overrides["max_episode_secs"] = args.max_episode_secs
+    if args.eval_episodes is not None:
+        overrides["eval_episodes"] = args.eval_episodes
 
     config = Config(
         api_key=api_key,
@@ -89,19 +120,9 @@ def main(argv: list[str] | None = None) -> int:
         learning_enabled=args.learning_enabled,
         policy_path=args.policy,
         runs_dir=args.runs_dir,
+        game_port=args.game_port,
         chrome_binary=args.chrome_binary,
-        **(
-            {"plan_every_ms": args.plan_every_ms}
-            if args.plan_every_ms is not None else {}
-        ),
-        **(
-            {"plan_delay_ms": args.plan_delay_ms}
-            if args.plan_delay_ms is not None else {}
-        ),
-        **(
-            {"max_episode_secs": args.max_episode_secs}
-            if args.max_episode_secs is not None else {}
-        ),
+        **overrides,
     )
     problems = config.validate()
     if problems:

@@ -11,6 +11,11 @@ def make_scheduler(**overrides) -> ActionScheduler:
     return ActionScheduler(Config(**overrides))
 
 
+def full_plan(action: int) -> list[int]:
+    """One plan worth of per-slot indices (plan_steps * macro_slots)."""
+    return [action] * Config().plan_coverage_slots
+
+
 def drain(sched: ActionScheduler, start: int, count: int):
     return [sched.action_for_slot(slot) for slot in range(start, start + count)]
 
@@ -25,13 +30,13 @@ def test_initial_queue_is_noop_prefill():
 
 def test_plan_installs_at_target_and_replaces_uncommitted_tail():
     # Defaults: delay 500 ms -> 5 thinking-window slots, plans start at
-    # current + 6; noop prefill covers slots 0..14.
+    # current + 6; the noop prefill covers delay + plan_coverage slots.
     sched = make_scheduler()
     sched.reset(1)
     drain(sched, 0, 5)
     target = sched.next_target_slot()
     assert target == 10
-    result = sched.install_plan(1, "req1", target, [3] * 10)
+    result = sched.install_plan(1, "req1", target, full_plan(3))
     assert result.accepted
     outcomes = drain(sched, target - 2, 12)  # includes two committed prefill slots
     assert [o.action_index for o in outcomes[:2]] == [NOOP_INDEX, NOOP_INDEX]
@@ -43,7 +48,7 @@ def test_late_plan_with_stale_target_rejected():
     sched = make_scheduler()
     sched.reset(1)
     drain(sched, 0, 20)  # current_slot is now 19
-    result = sched.install_plan(1, "req1", 10, [0] * 10)
+    result = sched.install_plan(1, "req1", 10, full_plan(0))
     assert not result.accepted
     assert result.reason == "stale_target"
 
@@ -51,7 +56,7 @@ def test_late_plan_with_stale_target_rejected():
 def test_wrong_episode_rejected_after_reset():
     sched = make_scheduler()
     sched.reset(1)
-    result = sched.install_plan(2, "req1", 5, [0] * 10)
+    result = sched.install_plan(2, "req1", 5, full_plan(0))
     assert not result.accepted
     assert result.reason == "stale_episode"
 
@@ -59,22 +64,23 @@ def test_wrong_episode_rejected_after_reset():
 def test_bad_length_and_bad_label_rejected():
     sched = make_scheduler()
     sched.reset(1)
-    short = sched.install_plan(1, "r", 5, [0] * 9)
-    long = sched.install_plan(1, "r", 5, [0] * 11)
-    bad_label = sched.install_plan(1, "r", 5, [99] * 10)
+    coverage = Config().plan_coverage_slots
+    short = sched.install_plan(1, "r", 5, [0] * (coverage - 1))
+    long = sched.install_plan(1, "r", 5, [0] * (coverage + 1))
+    bad_label = sched.install_plan(1, "r", 5, [99] * coverage)
     assert not short.accepted and not long.accepted and not bad_label.accepted
     assert short.reason == long.reason == "bad_length"
     assert bad_label.reason == "bad_label"
 
 
 def test_hold_then_noop_fallback_when_plan_exhausted():
-    # Prefill 0..14; plan replaces slots 5..14 with action 4. After the plan's
-    # last slot (14), the queue is empty: hold x3 then noop coasting.
+    # Prefill 0..54; plan replaces slots 5..54 with action 4. After the
+    # plan's last slot (54), the queue is empty: hold x3 then noop coasting.
     sched = make_scheduler(hold_limit_ticks=3)
     sched.reset(1)
-    sched.install_plan(1, "r", 5, [4] * 10)
-    drain(sched, 0, 15)
-    outcomes = drain(sched, 15, 7)
+    sched.install_plan(1, "r", 5, full_plan(4))
+    drain(sched, 0, 55)
+    outcomes = drain(sched, 55, 7)
     assert [(o.source, o.action_index) for o in outcomes] == [
         ("hold", 4), ("hold", 4), ("hold", 4),
         ("noop_fallback", NOOP_INDEX),
@@ -89,18 +95,18 @@ def test_hold_then_noop_fallback_when_plan_exhausted():
 def test_hold_budget_resets_after_a_new_planned_action():
     sched = make_scheduler(hold_limit_ticks=3)
     sched.reset(1)
-    # r1 replaces the whole prefill from slot 0, so the queue runs dry at 10.
-    sched.install_plan(1, "r1", 0, [1] * 10)
-    drain(sched, 0, 10)          # execute the plan so last_action == 1
-    outcomes = drain(sched, 10, 4)
+    # r1 replaces the whole prefill from slot 0, so the queue runs dry at 50.
+    sched.install_plan(1, "r1", 0, full_plan(1))
+    drain(sched, 0, 50)          # execute the plan so last_action == 1
+    outcomes = drain(sched, 50, 4)
     assert [(o.source, o.action_index) for o in outcomes] == [
         ("hold", 1), ("hold", 1), ("hold", 1), ("noop_fallback", NOOP_INDEX),
     ]
-    # Budget exhausted: coast on noop until r2 lands at slot 24.
-    assert all(o.source == "noop_fallback" for o in drain(sched, 14, 10))
-    assert sched.install_plan(1, "r2", 24, [2] * 10).accepted
-    drain(sched, 24, 10)         # planned 2s resets the hold budget
-    outcomes = drain(sched, 34, 4)
+    # Budget exhausted: coast on noop until r2 lands at slot 64.
+    assert all(o.source == "noop_fallback" for o in drain(sched, 54, 10))
+    assert sched.install_plan(1, "r2", 64, full_plan(2)).accepted
+    drain(sched, 64, 50)         # planned slots reset the hold budget
+    outcomes = drain(sched, 114, 4)
     assert [o.source for o in outcomes] == ["hold", "hold", "hold", "noop_fallback"]
     assert [o.action_index for o in outcomes[:3]] == [2, 2, 2]
 
@@ -118,20 +124,22 @@ def test_request_cadence():
     assert sched.request_due()
 
 
-def test_target_slot_leaves_thinking_window_committed():
+def test_extra_delay_slots_raise_the_target():
     cfg = Config()
     sched = ActionScheduler(cfg)
     sched.reset(1)
     sched.action_for_slot(7)
-    # Request sent just after slot 7: slots 8..12 keep executing committed
-    # actions while the model thinks; the new plan starts at slot 13.
-    assert sched.next_target_slot() == 7 + cfg.plan_delay_slots + 1 == 13
+    # Latency-adaptive delay: the runner may push the target beyond the
+    # configured floor; the configured floor still applies as minimum.
+    assert sched.next_target_slot(0) == 7 + cfg.plan_delay_slots + 1 == 13
+    assert sched.next_target_slot(20) == 7 + 20 + 1
+    assert sched.mark_request_sent(20) == 28
 
 
 def test_scheduled_before_lists_only_committed_prefix():
     sched = make_scheduler()
     sched.reset(1)
-    sched.install_plan(1, "r", 5, [1] * 10)
+    sched.install_plan(1, "r", 5, full_plan(1))
     prefix = sched.scheduled_before(8)
     assert prefix == (
         [(slot, NOOP_INDEX) for slot in range(5)] + [(slot, 1) for slot in (5, 6, 7)]
@@ -162,8 +170,10 @@ def test_fake_slow_actor_never_starves_the_queue():
             target = request_slot + 6
             if target <= sched.current_slot:
                 return  # arrived late; would be rejected anyway
-            sched.install_plan(1, f"r{request_slot}", target,
-                               [(request_slot + i) % 10 for i in range(10)])
+            sched.install_plan(
+                1, f"r{request_slot}", target,
+                [(request_slot + i) % 10 for i in range(Config().plan_coverage_slots)],
+            )
 
         for slot in range(60):
             sources.append(sched.action_for_slot(slot).source)

@@ -1,8 +1,15 @@
 """After-episode policy learner (design section 8).
 
-Reviews episode evidence (policy + metrics + selected screenshots), rewrites the
-strategy note, and validates it before the runner atomically replaces
-POLICY.md. Model weights never change; this file is the entire learned state.
+Reviews episode evidence (policy + metrics + selected screenshots) and
+drafts a candidate strategy note. The runner's arena (arena.py) decides
+whether the candidate ever becomes the active policy; this module only
+produces and validates drafts. Model weights never change; the policy
+note is the entire learned state.
+
+Frame loading is strict: evidence windows reference episode-relative
+paths (frames/<nnnnnn>.png). If any sampled frame cannot be read we
+abort the draft with an explicit error instead of silently learning
+from metrics alone and inventing visual explanations.
 """
 
 from __future__ import annotations
@@ -41,6 +48,10 @@ class LearnerResult:
     model: str
 
 
+class FrameLoadError(RuntimeError):
+    """Raised when evidence screenshots referenced by a window are missing."""
+
+
 class Learner:
     def __init__(self, config: Config):
         self.config = config
@@ -56,25 +67,33 @@ class Learner:
         await self._client.aclose()
 
     @staticmethod
-    def _sample_frames(window: dict, limit: int = 3, episode_dir: Path | None = None) -> list[bytes]:
-        """A few evenly spaced PNGs from a window so the model sees the motion."""
-        names = [name for name in window.get("frames", []) if name]
-        if not names:
+    def _sample_frames(window: dict, limit: int, episode_dir: Path) -> list[bytes]:
+        """A few evenly spaced PNGs from a window so the model sees motion.
+
+        Strict: every sampled path must load, or FrameLoadError lists what
+        is missing. Silent degradation here produced policies that claimed
+        to see things no image showed.
+        """
+        rel_paths = [name for name in window.get("frames", []) if name]
+        if not rel_paths:
             return []
-        if len(names) > limit:
-            step = len(names) / limit
-            names = [names[min(len(names) - 1, round(i * step))] for i in range(limit)]
-        pngs = []
-        for name in names:
-            path = (episode_dir / name) if episode_dir else Path(name)
+        if len(rel_paths) > limit:
+            step = len(rel_paths) / limit
+            rel_paths = [rel_paths[min(len(rel_paths) - 1, round(i * step))] for i in range(limit)]
+        pngs: list[bytes] = []
+        missing: list[str] = []
+        for rel in rel_paths:
+            path = episode_dir / rel
             try:
                 pngs.append(path.read_bytes())
-            except OSError:
-                continue
+            except OSError as exc:
+                missing.append(f"{rel}: {exc}")
+        if missing:
+            raise FrameLoadError("missing evidence frames: " + "; ".join(missing))
         return pngs
 
     def build_messages(
-        self, evidence: dict, current_policy: str, episode_dir: Path | None = None
+        self, evidence: dict, current_policy: str, episode_dir: Path
     ) -> list[dict]:
         prompt = self._prompt_template.format(
             max_words=self.config.policy_max_words,
@@ -84,7 +103,7 @@ class Learner:
         content: list[dict] = [{"type": "text", "text": prompt}]
         for window_key in ("best_progress_window", "final_second_before_fall"):
             for png in self._sample_frames(
-                evidence.get(window_key, {}), episode_dir=episode_dir
+                evidence.get(window_key, {}), limit=3, episode_dir=episode_dir
             ):
                 image_b64 = base64.b64encode(png).decode()
                 content.append(
@@ -96,7 +115,7 @@ class Learner:
         return [{"role": "user", "content": content}]
 
     async def update_policy(
-        self, evidence: dict, current_policy: str, episode_dir: Path | None = None
+        self, evidence: dict, current_policy: str, episode_dir: Path
     ) -> LearnerResult:
         started = time.monotonic()
 
@@ -107,9 +126,14 @@ class Learner:
                 model=self.config.learner_model,
             )
 
+        try:
+            messages = self.build_messages(evidence, current_policy, episode_dir)
+        except FrameLoadError as exc:
+            return result(ok=False, new_policy=None, error=str(exc), raw="")
+
         payload = {
             "model": self.config.learner_model,
-            "messages": self.build_messages(evidence, current_policy, episode_dir),
+            "messages": messages,
             "max_tokens": 2000,
         }
         try:

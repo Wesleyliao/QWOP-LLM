@@ -15,7 +15,7 @@ def drain(sched: ActionScheduler, start: int, count: int):
 def test_reset_clears_pending_plan_and_prefills_noop():
     sched = make_scheduler()
     sched.reset(1)
-    sched.install_plan(1, "r1", 5, [1] * 10)
+    sched.install_plan(1, "r1", 5, [1] * 50)
     drain(sched, 0, 6)  # mid-plan execution
     sched.reset(2)      # episode boundary
     assert sched.recent_actions(window_ms=5000) == []  # old history gone
@@ -34,7 +34,7 @@ def test_inflight_response_from_previous_episode_is_rejected():
     sched.mark_request_sent()
     sched.reset(2)
 
-    result = sched.install_plan(1, request_id, stale_target, [1] * 10)
+    result = sched.install_plan(1, request_id, stale_target, [1] * 50)
     assert not result.accepted
     assert result.reason == "stale_episode"
     # The queue stays on the fresh prefill.
@@ -44,10 +44,10 @@ def test_inflight_response_from_previous_episode_is_rejected():
 def test_fresh_episode_accepts_new_plans_again():
     sched = make_scheduler()
     sched.reset(1)
-    sched.install_plan(1, "old", 5, [1] * 10)
+    sched.install_plan(1, "old", 5, [1] * 50)
     sched.reset(2)
     drain(sched, 0, 4)
-    assert sched.install_plan(2, "new", 10, [7] * 10).accepted
+    assert sched.install_plan(2, "new", 10, [7] * 50).accepted
     outcomes = drain(sched, 10, 10)
     assert {o.action_index for o in outcomes} == {7}
     assert {o.request_id for o in outcomes} == {"new"}

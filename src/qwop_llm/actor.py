@@ -1,8 +1,10 @@
 """Multimodal actor client (design section 6).
 
-One request is in flight at a time; the runner owns that constraint. plan() is
-async and never raises: failures come back as ActorResponse(ok=False) so the
-game loop keeps its 100 ms cadence regardless of model behavior.
+The actor sees a few annotated recent frames plus scalar state, and returns
+a short plan of macro-actions (macros.py). One request is in flight at a
+time; the runner owns staleness decisions, this client never blocks the
+game loop. Structured output (json_schema) is preferred; if a provider
+rejects it we retry once with plain JSON instructions.
 """
 
 from __future__ import annotations
@@ -16,7 +18,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from .config import ACTION_LETTERS, INDEX_TO_LETTER, LETTER_TO_INDEX, Config
+from .config import Config
+from .macros import MACRO_NAMES
 
 
 def plan_json_schema(plan_steps: int) -> dict:
@@ -27,7 +30,7 @@ def plan_json_schema(plan_steps: int) -> dict:
             "properties": {
                 "actions": {
                     "type": "array",
-                    "items": {"type": "string", "enum": list(ACTION_LETTERS)},
+                    "items": {"type": "string", "enum": list(MACRO_NAMES)},
                     "minItems": plan_steps,
                     "maxItems": plan_steps,
                 }
@@ -44,9 +47,11 @@ class ActorRequest:
     episode_id: int
     request_slot: int
     target_slot: int
-    composite_png: bytes
-    recent_actions: list[tuple[int, int]]      # executed while the model thinks
-    scheduled_actions: list[tuple[int, int]]   # committed actions before target_slot
+    frame_panes: tuple[bytes, ...]   # PNG panes, oldest -> newest
+    pane_labels: tuple[str, ...]     # one caption per pane, same order
+    state_text: str                  # scalar game state for the prompt
+    recent_actions: str
+    scheduled_actions: str
     policy_text: str
 
 
@@ -56,40 +61,40 @@ class ActorResponse:
     episode_id: int
     target_slot: int
     ok: bool
-    action_indices: tuple[int, ...] | None
+    actions: tuple[str, ...] | None  # macro names, exactly plan_steps of them
     error: str | None
     raw_text: str
     latency_ms: float
     model: str
 
 
-def format_action_pairs(pairs: list[tuple[int, int]]) -> str:
-    return ", ".join(f"{slot}:{INDEX_TO_LETTER[index]}" for slot, index in pairs)
-
-
 def content_text(content: object) -> str:
     """Flatten a chat completion content field to plain text."""
-    if isinstance(content, str):
-        return content
     if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, dict) and part.get("type") == "text":
-                parts.append(str(part.get("text", "")))
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text") or ""))
         return "".join(parts)
     return "" if content is None else str(content)
 
 
-def parse_plan_text(raw: str, plan_steps: int) -> tuple[int, ...] | None:
-    """Extract exactly plan_steps valid action labels from a model response.
+_MACRO_RE = re.compile(r"\b(" + "|".join(MACRO_NAMES) + r")\b")
 
-    Prefers structured JSON; falls back to a bare letter sequence only when it
-    matches the expected count exactly. Anything else is malformed.
+
+def parse_plan_text(raw: str, plan_steps: int) -> tuple[str, ...] | None:
+    """Extract exactly plan_steps valid macro names from a model response.
+
+    Structured JSON is preferred: {"actions": ["DRIVE_A", ...]}. Fallbacks
+    cover fenced JSON and prose containing bare macro names. Anything that
+    does not yield exactly plan_steps known macros is malformed -> None;
+    the caller falls back and logs the raw text.
     """
     if not raw:
         return None
-    text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", raw.strip()).strip()
-
+    text = raw.strip()
+    # Strip markdown fences if present.
+    text = re.sub(r"```[a-zA-Z]*\s*", "", text).strip()
     candidates: list[object] = []
     try:
         candidates.append(json.loads(text))
@@ -97,23 +102,22 @@ def parse_plan_text(raw: str, plan_steps: int) -> tuple[int, ...] | None:
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if match:
             try:
-                candidates.append(json.loads(match.group(0)))
+                candidates.append(json.loads(match.group()))
             except json.JSONDecodeError:
                 pass
-
     for obj in candidates:
-        if isinstance(obj, dict):
-            actions = obj.get("actions")
-            if not isinstance(actions, list):
-                continue
-            labels = [str(a).strip().upper() for a in actions]
-            if len(labels) == plan_steps and all(label in LETTER_TO_INDEX for label in labels):
-                return tuple(LETTER_TO_INDEX[label] for label in labels)
-            return None  # JSON-shaped but wrong: do not scavenge from prose
-
-    letters = re.findall(rf"[{ACTION_LETTERS}]", text.upper())
+        if isinstance(obj, dict) and isinstance(obj.get("actions"), list):
+            labels = obj["actions"]
+            if (
+                len(labels) == plan_steps
+                and all(isinstance(a, str) and a in MACRO_NAMES for a in labels)
+            ):
+                return tuple(labels)
+            return None
+    # Last resort: scan for bare macro names in prose.
+    letters = _MACRO_RE.findall(text.upper())
     if len(letters) == plan_steps:
-        return tuple(LETTER_TO_INDEX[letter] for letter in letters)
+        return tuple(letters)
     return None
 
 
@@ -134,23 +138,24 @@ class ActorClient:
     def build_messages(self, request: ActorRequest) -> list[dict]:
         prompt = self._prompt_template.format(
             plan_steps=self.config.plan_steps,
+            macro_slots=self.config.macro_slots,
             policy=request.policy_text.strip() or "(none)",
-            recent_actions=format_action_pairs(request.recent_actions) or "(none)",
-            scheduled_actions=format_action_pairs(request.scheduled_actions) or "(none)",
+            state=request.state_text or "(unknown)",
+            recent_actions=request.recent_actions or "(none)",
+            scheduled_actions=request.scheduled_actions or "(none)",
+            pane_count=len(request.frame_panes),
+            pane_labels="\n".join(request.pane_labels),
         )
-        image_b64 = base64.b64encode(request.composite_png).decode()
-        return [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/png;base64,{image_b64}"},
-                    },
-                ],
-            }
-        ]
+        content: list[dict] = [{"type": "text", "text": prompt}]
+        for png in request.frame_panes:
+            image_b64 = base64.b64encode(png).decode()
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{image_b64}"},
+                }
+            )
+        return [{"role": "user", "content": content}]
 
     async def _complete(self, request: ActorRequest) -> str:
         payload: dict = {
@@ -180,25 +185,25 @@ class ActorClient:
         try:
             raw = await self._complete(request)
         except Exception as exc:  # noqa: BLE001 - reported as a failed request
-            return self._result(request, started, ok=False, action_indices=None,
+            return self._result(request, started, ok=False, actions=None,
                                 error=f"{type(exc).__name__}: {exc}", raw="")
-        action_indices = parse_plan_text(raw, self.config.plan_steps)
-        if action_indices is None:
-            return self._result(request, started, ok=False, action_indices=None,
+        actions = parse_plan_text(raw, self.config.plan_steps)
+        if actions is None:
+            return self._result(request, started, ok=False, actions=None,
                                 error="malformed_plan", raw=raw[:400])
-        return self._result(request, started, ok=True, action_indices=action_indices,
+        return self._result(request, started, ok=True, actions=actions,
                             error=None, raw=raw)
 
     def _result(
         self, request: ActorRequest, started: float, *, ok: bool,
-        action_indices: tuple[int, ...] | None, error: str | None, raw: str,
+        actions: tuple[str, ...] | None, error: str | None, raw: str,
     ) -> ActorResponse:
         return ActorResponse(
             request_id=request.request_id or uuid.uuid4().hex[:12],
             episode_id=request.episode_id,
             target_slot=request.target_slot,
             ok=ok,
-            action_indices=action_indices,
+            actions=actions,
             error=error,
             raw_text=raw,
             latency_ms=(time.monotonic() - started) * 1000.0,

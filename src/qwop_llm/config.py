@@ -1,4 +1,10 @@
-"""Timings, action space, models, and paths (design sections 5 and 9)."""
+"""Timings, action space, models, and paths (design sections 5 and 9).
+
+The actor no longer speaks per-tick letters: it proposes macro-actions
+(see macros.py) that a deterministic local layer expands into 100 ms
+control slots. Timing fields are starting points; the runner adapts the
+plan delay to observed actor latency (section 5.1: "measure and tune").
+"""
 
 from __future__ import annotations
 
@@ -7,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Action space inherited from QWOP-RL: index -> keys held for one control slot.
-# The actor speaks letters A..K; K is the empty action ("none").
+# The local macro expander speaks letters A..K; K is the empty action ("none").
 ACTION_KEYS: tuple[str, ...] = (
     "qw", "qo", "qp", "q", "wo", "wp", "w", "op", "o", "p", "",
 )
@@ -32,29 +38,35 @@ class Config:
     # --- timing (section 5.1) ---
     control_ms: int = 100            # one action slot
     plan_every_ms: int = 300         # cadence for launching actor requests
-    plan_delay_ms: int = 500         # how far ahead a new plan starts
-    plan_steps: int = 10             # actions per plan
-    frame_offsets_ms: tuple[int, ...] = (-200, -100, 0)  # composite panes, oldest -> newest
+    plan_delay_ms: int = 500         # floor for how far ahead a new plan starts
+    plan_steps: int = 10             # macro-actions per plan
+    frame_offsets_ms: tuple[int, ...] = (-200, -100, 0)  # image panes, oldest -> newest
     hold_limit_ticks: int = 3        # repeat-last-action fallback budget (section 5.3)
+    macro_slots: int = 5             # control slots covered by one macro-action
+    latency_margin_slots: int = 3    # safety slots added over p95 actor latency
     max_episode_secs: float = 120.0
 
     # --- models / api ---
     api_base_url: str = "https://api.openai.com/v1/"
-    api_key: str | None = None
+    api_key: str | None = None       # optional: keyless OpenAI-compatible servers work
     actor_model: str = "gpt-4o"
     learner_model: str = "gpt-4o"
     request_timeout_s: float = 30.0
     use_structured_output: bool = True
+
+    # --- learning gate (incumbent/challenger, section 8) ---
+    eval_episodes: int = 2           # episodes a challenger gets to prove itself
+    promotion_margin_m: float = 0.1  # required net_distance improvement to promote
+    min_plan_fraction_for_learning: float = 0.3  # skip learning when coverage is lower
 
     # --- browser ---
     headless: bool = False
     game_port: int = 8000
     chrome_binary: str | None = None
 
-    # --- io ---
     runs_dir: Path = Path("runs")
-    policy_path: Path = Path("POLICY.md")
     prompts_dir: Path = Path("prompts")
+    policy_path: Path = Path("POLICY.md")  # seed policy; live copy lives in the run dir
     save_frames: bool = True
     learning_enabled: bool = True
     policy_max_words: int = 400
@@ -69,9 +81,14 @@ class Config:
         return max(1, self.plan_every_ms // self.control_ms)
 
     @property
+    def plan_coverage_slots(self) -> int:
+        """Control slots covered by one full plan of macro-actions."""
+        return self.plan_steps * self.macro_slots
+
+    @property
     def initial_queue_slots(self) -> int:
         """Noop prefill covers the gap before the first real plan can land."""
-        return self.plan_delay_slots + self.plan_steps
+        return self.plan_delay_slots + self.plan_coverage_slots
 
     def validate(self) -> list[str]:
         problems: list[str] = []
@@ -79,8 +96,12 @@ class Config:
             problems.append("control_ms must be positive")
         if self.plan_steps <= 0:
             problems.append("plan_steps must be positive")
+        if self.macro_slots <= 0:
+            problems.append("macro_slots must be positive")
         if self.plan_delay_ms < self.control_ms:
             problems.append("plan_delay_ms must be at least one control slot")
+        if self.eval_episodes < 1:
+            problems.append("eval_episodes must be at least 1")
         if any(offset % self.control_ms for offset in self.frame_offsets_ms):
             problems.append("frame_offsets_ms must be multiples of control_ms")
         return problems

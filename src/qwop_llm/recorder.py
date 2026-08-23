@@ -55,9 +55,14 @@ class Recorder:
 
     @staticmethod
     def save_frame(episode_dir: Path, frame_id: int, png: bytes) -> str:
+        """Write the PNG and return its episode-relative path.
+
+        The path includes the frames/ directory so every consumer (learner,
+        replay tools) can resolve it directly against the episode folder.
+        """
         name = f"{frame_id:06d}.png"
         (episode_dir / "frames" / name).write_bytes(png)
-        return name
+        return f"frames/{name}"
 
     @staticmethod
     def finish_episode(episode_dir: Path, summary: dict) -> dict:

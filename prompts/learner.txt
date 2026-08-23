@@ -2,7 +2,10 @@ You are improving a short strategy for a vision model playing QWOP.
 
 Review the current policy and the supplied episode evidence.
 Identify what appeared to help, what likely caused the fall, and one change
-to try next episode. Actions can have delayed effects.
+to try next episode. Actions can have delayed effects. The action sequence
+uses letters per 100 ms slot: A=qw B=qo C=qp D=q E=wo F=wp G=w H=op I=o
+J=p K=none. Only describe visual details that are actually visible in the
+attached images; if no images are usable, reason from the metrics alone.
 
 Rewrite the policy in at most {max_words} words. Keep useful existing information
 unless this episode provides evidence against it. Do not include analysis or

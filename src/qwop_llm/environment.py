@@ -23,7 +23,6 @@ from pathlib import Path
 from selenium import webdriver
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.common.by import By
 
 from .config import ACTION_KEYS, GAME_KEYS, Config
 
@@ -95,7 +94,7 @@ class QWOPEnvironment:
         self._next_frame_id = 0
         self._driver.get(f"http://127.0.0.1:{self._server.port}/Athletics.html")
         self._wait_for_game_ready()
-        self._click_to_focus()
+        self._ensure_running()
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -137,12 +136,76 @@ class QWOPEnvironment:
                 pass  # page still navigating
             time.sleep(0.2)
         raise RuntimeError("QWOP game did not expose its state hooks in time")
+    # -- game start ----------------------------------------------------------
+    #
+    # The engine freezes physics until its first real mousedown sets
+    # firstClick (the "click to begin" intro), and scoreTime is wall-clock
+    # based, so a fresh-looking score says nothing about whether the
+    # simulation is actually running. We dismiss the intro with CDP mouse
+    # events at the canvas center, then verify behaviorally: pulsing a key
+    # must move a joint.
 
-    def _click_to_focus(self) -> None:
+    _BODY_SNAPSHOT_JS = (
+        "const b=globalbodystate;"
+        "const p=(part)=>{const s=b[part]||{};return [s.position_x, s.position_y];};"
+        "return [...p('torso'), ...p('rightThigh'), ...p('leftThigh'),"
+        " ...p('rightCalf'), ...p('leftCalf')];"
+    )
+
+    def _dispatch_canvas_click(self) -> None:
+        """Synthesize a full mouse press+release on the canvas via CDP."""
+        rect = self._canvas_rect or self._load_canvas_rect()
+        x = rect["x"] + rect["width"] / 2.0
+        y = rect["y"] + rect["height"] / 2.0
+        for event_type in ("mousePressed", "mouseReleased"):
+            self._driver.execute_cdp_cmd(
+                "Input.dispatchMouseEvent",
+                {
+                    "type": event_type,
+                    "x": x,
+                    "y": y,
+                    "button": "left",
+                    "clickCount": 1,
+                },
+            )
+
+    def _body_snapshot(self) -> list[float]:
+        """Joint positions; parts can be unpopulated right after load, so
+        None entries are dropped and callers treat short snapshots as
+        not-ready rather than as evidence the engine is frozen."""
+        values = self._driver.execute_script(self._BODY_SNAPSHOT_JS) or []
+        return [float(v) for v in values if isinstance(v, (int, float))]
+
+    def _engine_running(self) -> bool:
+        """True when a key pulse provably moves the ragdoll."""
         try:
-            self._driver.find_element(By.XPATH, "//body").click()
+            before = self._body_snapshot()
+            if len(before) < 4:
+                return False  # world not spawned yet
+            self._send_key("q", True)
+            time.sleep(0.25)
+            after = self._body_snapshot()
+            return len(after) >= 4 and before != after
         except WebDriverException:
-            pass
+            return False
+        finally:
+            try:
+                self._send_key("q", False)
+            except Exception:
+                pass
+
+    def _ensure_running(self, timeout_s: float = 15.0) -> None:
+        """Dismiss the intro overlay and verify the simulation steps."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            if self._engine_running():
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "QWOP engine never started (intro overlay not dismissed)"
+                )
+            self._dispatch_canvas_click()
+            time.sleep(0.4)
 
     def close(self) -> None:
         for closer in (self.release_all_keys, self._quit_driver, self._server.close):
@@ -251,6 +314,9 @@ class QWOPEnvironment:
         while time.monotonic() < deadline:
             state = self.read_state()
             if not state.done and state.score_time < 0.5:
+                # A fresh scoreTime is wall-clock based and proves nothing
+                # about the simulation; verify the engine actually steps.
+                self._ensure_running()
                 return
             time.sleep(0.1)
         raise RuntimeError("QWOP did not reset within 5s")
