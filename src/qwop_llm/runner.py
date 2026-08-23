@@ -37,13 +37,19 @@ from .scheduler import ActionScheduler
 def latency_delay_slots(latencies_ms: list[float], config: Config) -> int:
     """Extra delay slots so plans start after p95 latency + safety margin.
 
-    Returns 0 until enough samples exist; the configured floor
+    With fewer than 5 samples the maximum seen so far stands in for the
+    p95: over-delaying early costs a later plan start, while
+    under-delaying costs every plan until enough samples accumulate.
+    Returns 0 only with no samples at all; the configured floor
     (plan_delay_ms) applies in the scheduler regardless.
     """
-    if len(latencies_ms) < 5:
+    if not latencies_ms:
         return 0
-    ordered = sorted(latencies_ms)
-    p95 = ordered[min(len(ordered) - 1, round(0.95 * len(ordered)) - 1)]
+    if len(latencies_ms) < 5:
+        p95 = max(latencies_ms)
+    else:
+        ordered = sorted(latencies_ms)
+        p95 = ordered[min(len(ordered) - 1, round(0.95 * len(ordered)) - 1)]
     margin_ms = config.latency_margin_slots * config.control_ms
     return max(0, -(-int(p95 + margin_ms) // config.control_ms))
 

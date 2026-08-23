@@ -4,9 +4,13 @@ from qwop_llm.config import Config
 from qwop_llm.runner import latency_delay_slots, p95_latency_ms
 
 
-def test_needs_a_minimum_sample_count():
+def test_early_samples_use_conservative_max():
     cfg = Config()
-    assert latency_delay_slots([900.0] * 4, cfg) == 0
+    # One 2 s sample -> delay covers it immediately instead of waiting for
+    # five samples while every plan lands stale.
+    assert latency_delay_slots([2000.0], cfg) == 23
+    assert latency_delay_slots([2000.0] * 4, cfg) == 23
+    assert latency_delay_slots([], cfg) == 0
     assert p95_latency_ms([900.0] * 4) is None
 
 

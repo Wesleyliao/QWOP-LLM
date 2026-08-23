@@ -194,8 +194,26 @@ class QWOPEnvironment:
             except Exception:
                 pass
 
+    def _engine_running_passive(self) -> bool:
+        """True when the ragdoll micro-moves without any input.
+
+        Non-invasive, so it is safe to run right before an episode: the
+        key-pulse probe kicks the runner and can decide the whole episode.
+        """
+        try:
+            before = self._body_snapshot()
+            if len(before) < 4:
+                return False
+            time.sleep(0.4)
+            after = self._body_snapshot()
+            return len(after) >= 4 and before != after
+        except WebDriverException:
+            return False
+
     def _ensure_running(self, timeout_s: float = 15.0) -> None:
-        """Dismiss the intro overlay and verify the simulation steps."""
+        """Verify the simulation steps; dismiss the intro overlay if not."""
+        if self._engine_running_passive():
+            return
         deadline = time.monotonic() + timeout_s
         while True:
             if self._engine_running():
