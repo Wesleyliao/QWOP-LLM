@@ -32,19 +32,23 @@ from .macros import expand_macros
 from .observation import Observation, ObservationBuffer, build_panes
 from .recorder import Recorder
 from .scheduler import ActionScheduler
-
+from .macros import MACRO_SLOTS, expand_macros
 
 def latency_delay_slots(latencies_ms: list[float], config: Config) -> int:
     """Extra delay slots so plans start after p95 latency + safety margin.
 
-    With fewer than 5 samples the maximum seen so far stands in for the
-    p95: over-delaying early costs a later plan start, while
-    under-delaying costs every plan until enough samples accumulate.
-    Returns 0 only with no samples at all; the configured floor
+    With no samples the configured latency_prior_ms stands in; with fewer
+    than 5 samples the maximum seen so far does. Over-delaying early
+    costs a later plan start, while under-delaying costs every plan
+    until enough samples accumulate. The configured floor
     (plan_delay_ms) applies in the scheduler regardless.
     """
     if not latencies_ms:
-        return 0
+        prior = getattr(config, "latency_prior_ms", 0) or 0
+        return 0 if prior <= 0 else max(
+            0, -(-int(prior + config.latency_margin_slots * config.control_ms)
+                 // config.control_ms)
+        )
     if len(latencies_ms) < 5:
         p95 = max(latencies_ms)
     else:
@@ -52,6 +56,21 @@ def latency_delay_slots(latencies_ms: list[float], config: Config) -> int:
         p95 = ordered[min(len(ordered) - 1, round(0.95 * len(ordered)) - 1)]
     margin_ms = config.latency_margin_slots * config.control_ms
     return max(0, -(-int(p95 + margin_ms) // config.control_ms))
+
+
+def local_latency_stats(
+    latencies_ms: list[float],
+) -> tuple[float | None, float | None]:
+    """Episode-local (p50, p95) nearest-rank percentiles."""
+    if not latencies_ms:
+        return None, None
+    ordered = sorted(latencies_ms)
+
+    def q(fraction: float) -> float:
+        index = max(0, min(len(ordered) - 1, round(fraction * len(ordered)) - 1))
+        return round(ordered[index], 1)
+
+    return q(0.50), q(0.95)
 
 
 def p95_latency_ms(latencies_ms: list[float]) -> float | None:
@@ -63,6 +82,11 @@ def p95_latency_ms(latencies_ms: list[float]) -> float | None:
 
 class Runner:
     def __init__(self, config: Config):
+        if config.macro_slots != MACRO_SLOTS:
+            raise ValueError(
+                f"Config.macro_slots={config.macro_slots} but every macro in "
+                f"the vocabulary covers {MACRO_SLOTS} slots; keep them in sync"
+            )
         self.config = config
         self.env = QWOPEnvironment(config)
         self.actor = ActorClient(config)
@@ -80,6 +104,7 @@ class Runner:
         self.policy_text: str = ""
         self.previous_best: dict | None = None
         self.latencies_ms: list[float] = []
+        self._episode_latencies: list[float] = []
         self.episode_dir: Path | None = None
         self.ticks: list[dict] = []
 
@@ -143,7 +168,10 @@ class Runner:
 
         episode_start = time.monotonic()
         fallback_counts: dict[str, int] = {}
-        requests = {"sent": 0, "installed": 0, "rejected": 0, "errors": 0}
+        requests = {
+            "sent": 0, "installed": 0, "rejected": 0, "errors": 0, "canceled": 0,
+        }
+        self._episode_latencies = []
         planned_ticks = 0
         inflight: asyncio.Task | None = None
         slot = 0
@@ -219,18 +247,13 @@ class Runner:
                         },
                     )
 
-                if inflight is not None and inflight.done():
-                    response = inflight.result()
-                    inflight = None
-                    requests[await self._install(response)] += 1
-
-                if state.done:
-                    break
-                slot += 1
         finally:
             self.env.release_all_keys()
             if inflight is not None and not inflight.done():
                 inflight.cancel()
+                # sent != installed + rejected + errors: the response never
+                # arrived before the episode ended.
+                requests["canceled"] += 1
 
         return self._finish_episode(
             episode_number,
@@ -244,6 +267,7 @@ class Runner:
         """Record a completed actor response; returns the stats bucket."""
         assert self.episode_dir is not None
         self._record_latency(response.latency_ms)
+        self._episode_latencies.append(response.latency_ms)
         record = {
             "event": "completed" if response.ok else "failed",
             "request_id": response.request_id,
@@ -251,6 +275,7 @@ class Runner:
             "target_slot": response.target_slot,
             "latency_ms": round(response.latency_ms, 1),
             "model": response.model,
+            "usage": response.usage,
             "error": response.error,
             "raw": response.raw_text[:2000],
             "actions": list(response.actions) if response.actions else None,
@@ -286,8 +311,11 @@ class Runner:
         observations = list(self.buffer._obs)
         velocity = ""
         if len(observations) >= 2:
-            delta = obs.state.torso_x - observations[-2].state.torso_x
-            velocity = f" vx={delta:+.3f}m/s"
+            prev, cur = observations[-2], observations[-1]
+            dt_s = max((cur.slot - prev.slot) * self.config.control_ms / 1000.0, 1e-6)
+            # torso_x delta spans dt_s of simulated time; label real m/s.
+            vx = (cur.state.torso_x - prev.state.torso_x) / dt_s
+            velocity = f" vx={vx:+.2f}m/s"
         return (
             f"t={obs.state.score_time:.1f}s torso_x={obs.state.torso_x:+.3f}m "
             f"torso_y={obs.state.torso_y:+.3f}m{velocity} "
@@ -337,6 +365,7 @@ class Runner:
     ) -> dict:
         ticks = self.ticks
         xs = [float(t["torso_x"]) for t in ticks]
+        p50, p95 = local_latency_stats(self._episode_latencies)
         last = ticks[-1] if ticks else None
         summary = {
             "episode": episode_number,
@@ -352,7 +381,9 @@ class Runner:
             ),
             "actor_requests": requests,
             "fallback_ticks": fallback_counts,
-            "policy_version": self.policy_version,
+            "actor_latency_p50_ms": p50,
+            "actor_latency_p95_ms": p95,  # this episode only
+            "run_actor_latency_p95_ms": p95_latency_ms(self.latencies_ms),
             "planned_tick_fraction": (
                 round(planned_ticks / len(ticks), 3) if ticks else 0.0
             ),
@@ -364,14 +395,23 @@ class Runner:
     # -- gated learning (review items 3 and 5) --------------------------------
 
     async def _after_episode(self, episode_number: int, summary: dict) -> None:
-        if not self.config.learning_enabled:
-            return
-        fraction = summary["planned_tick_fraction"]
-        coverage_ok = fraction >= self.config.min_plan_fraction_for_learning
         decision = self.arena.record(summary, coverage_ok)
         if decision is not None:
             self._apply_decision(episode_number, decision)
         if self.arena.in_evaluation():
+            if not coverage_ok:
+                # Paired protocol: a plan-starved episode is excluded from
+                # both windows and the same side runs again.
+                print(
+                    f"episode {episode_number}: evaluation episode skipped "
+                    f"(coverage {fraction:.2f} below gate); side will be "
+                    "replayed",
+                    flush=True,
+                )
+                self.policy_log.append({
+                    "event": "eval_skipped", "episode": episode_number,
+                    "planned_tick_fraction": fraction,
+                })
             return
         # Incumbent episode: draft a challenger from this evidence.
         if not coverage_ok:
@@ -430,7 +470,8 @@ class Runner:
             })
             print(
                 f"episode {episode_number}: drafted challenger v{version} "
-                f"(evaluating over {self.config.eval_episodes} episodes)",
+                f"(paired evaluation: {self.config.eval_episodes} rounds of "
+                "incumbent-vs-challenger)",
                 flush=True,
             )
         else:

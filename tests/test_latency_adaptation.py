@@ -10,7 +10,14 @@ def test_early_samples_use_conservative_max():
     # five samples while every plan lands stale.
     assert latency_delay_slots([2000.0], cfg) == 23
     assert latency_delay_slots([2000.0] * 4, cfg) == 23
-    assert latency_delay_slots([], cfg) == 0
+
+
+def test_no_samples_use_configured_prior():
+    cfg = Config(latency_prior_ms=2500)
+    # (2500 + 300) / 100 -> ceil = 28 slots before the first response lands.
+    assert latency_delay_slots([], cfg) == 28
+    # A prior of zero disables the assumption entirely.
+    assert latency_delay_slots([], Config(latency_prior_ms=0)) == 0
     assert p95_latency_ms([900.0] * 4) is None
 
 

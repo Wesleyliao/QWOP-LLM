@@ -61,11 +61,12 @@ class ActorResponse:
     episode_id: int
     target_slot: int
     ok: bool
-    actions: tuple[str, ...] | None  # macro names, exactly plan_steps of them
+    actions: tuple[str, ...] | None
     error: str | None
     raw_text: str
     latency_ms: float
     model: str
+    usage: dict | None = None
 
 
 def content_text(content: object) -> str:
@@ -118,13 +119,16 @@ def parse_plan_text(raw: str, plan_steps: int) -> tuple[str, ...] | None:
     letters = _MACRO_RE.findall(text.upper())
     if len(letters) == plan_steps:
         return tuple(letters)
-    return None
 
 
 class ActorClient:
     def __init__(self, config: Config):
         self.config = config
         self._prompt_template = (config.prompts_dir / "actor.txt").read_text()
+        # Set after one 400: the provider rejected our optional extras
+        # (schema / token cap), so later requests skip them instead of
+        # paying a failed round trip every time.
+        self._minimal_mode = False
         headers = {"Authorization": f"Bearer {config.api_key}"} if config.api_key else {}
         self._client = httpx.AsyncClient(
             timeout=config.request_timeout_s,
@@ -157,42 +161,53 @@ class ActorClient:
             )
         return [{"role": "user", "content": content}]
 
-    async def _complete(self, request: ActorRequest) -> str:
+    async def _complete(self, request: ActorRequest) -> tuple[str, dict | None]:
+        """One chat completion; returns (text, usage-tokens-or-None)."""
         payload: dict = {
             "model": self.config.actor_model,
             "messages": self.build_messages(request),
-            "max_tokens": 2000,
+            # Ten macro names need nowhere near 2000 tokens; a tight cap
+            # bounds tail latency and discourages hidden reasoning.
+            "max_tokens": 256,
         }
-        if self.config.use_structured_output:
+        if self.config.actor_reasoning_effort:
+            payload["reasoning_effort"] = self.config.actor_reasoning_effort
+        if not self._minimal_mode and self.config.use_structured_output:
             payload["response_format"] = {
                 "type": "json_schema",
                 "json_schema": plan_json_schema(self.config.plan_steps),
             }
         response = await self._client.post("/chat/completions", json=payload)
-        if response.status_code == 400 and "response_format" in payload:
-            # Provider rejected structured output; retry once without it.
-            payload.pop("response_format")
+        if response.status_code == 400 and not self._minimal_mode:
+            # Provider rejected structured output (or the extras around
+            # it); retry once with the bare minimum and stay there.
+            self._minimal_mode = True
+            payload.pop("response_format", None)
+            payload.pop("reasoning_effort", None)
             response = await self._client.post("/chat/completions", json=payload)
         response.raise_for_status()
         data = response.json()
         choices = data.get("choices") or []
         if not choices:
             raise ValueError(f"empty completion choices: {data}")
-        return content_text(choices[0].get("message", {}).get("content"))
+        usage = data.get("usage") or None
+        return content_text(choices[0].get("message", {}).get("content")), usage
+
 
     async def plan(self, request: ActorRequest) -> ActorResponse:
         started = time.monotonic()
         try:
-            raw = await self._complete(request)
+            raw, usage = await self._complete(request)
         except Exception as exc:  # noqa: BLE001 - reported as a failed request
             return self._result(request, started, ok=False, actions=None,
-                                error=f"{type(exc).__name__}: {exc}", raw="")
+                                error=f"{type(exc).__name__}: {exc}", raw="",
+                                usage=None)
         actions = parse_plan_text(raw, self.config.plan_steps)
         if actions is None:
             return self._result(request, started, ok=False, actions=None,
-                                error="malformed_plan", raw=raw[:400])
+                                error="malformed_plan", raw=raw[:400], usage=usage)
         return self._result(request, started, ok=True, actions=actions,
-                            error=None, raw=raw)
+                            error=None, raw=raw, usage=usage)
 
     def _result(
         self, request: ActorRequest, started: float, *, ok: bool,
@@ -208,4 +223,5 @@ class ActorClient:
             raw_text=raw,
             latency_ms=(time.monotonic() - started) * 1000.0,
             model=self.config.actor_model,
+            usage=usage,
         )

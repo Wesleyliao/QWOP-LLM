@@ -216,14 +216,18 @@ class QWOPEnvironment:
             return
         deadline = time.monotonic() + timeout_s
         while True:
-            if self._engine_running():
+            # Click first: the canvas click dismisses overlays without
+            # perturbing a settled runner, while the key-pulse probe kicks it.
+            self._dispatch_canvas_click()
+            time.sleep(0.4)
+            if self._engine_running_passive():
                 return
             if time.monotonic() >= deadline:
                 raise RuntimeError(
                     "QWOP engine never started (intro overlay not dismissed)"
                 )
-            self._dispatch_canvas_click()
-            time.sleep(0.4)
+            if self._engine_running():
+                return
 
     def close(self) -> None:
         for closer in (self.release_all_keys, self._quit_driver, self._server.close):

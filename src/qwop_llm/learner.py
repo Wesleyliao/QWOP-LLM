@@ -134,8 +134,11 @@ class Learner:
         payload = {
             "model": self.config.learner_model,
             "messages": messages,
-            "max_tokens": 2000,
+            # A standalone policy of <=400 words plus reasoning fits here.
+            "max_tokens": 1500,
         }
+        if self.config.learner_reasoning_effort:
+            payload["reasoning_effort"] = self.config.learner_reasoning_effort
         try:
             response = await self._client.post("/chat/completions", json=payload)
             response.raise_for_status()

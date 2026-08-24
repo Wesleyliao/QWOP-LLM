@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
+from qwop_llm.baseline import run_baseline  # noqa: E402
 from qwop_llm.config import Config, resolve_api_key  # noqa: E402
 from qwop_llm.runner import Runner  # noqa: E402
 
@@ -32,11 +33,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="Run full act-record-learn episodes")
     run.add_argument("--episodes", type=int, default=10)
-    run.add_argument("--actor-model", default="gpt-4o")
-    run.add_argument("--learner-model", default="gpt-4o")
+    # Defaults come from Config (Gemini pairing); pass a flag only to override.
+    run.add_argument("--actor-model", default=None)
+    run.add_argument("--learner-model", default=None)
     run.add_argument(
-        "--api-base-url", default="https://api.openai.com/v1/",
-        help="OpenAI-compatible chat-completions base URL",
+        "--api-base-url", default=None,
+        help="OpenAI-compatible chat-completions base URL "
+             "(default: Google's generativelanguage endpoint)",
     )
     run.add_argument(
         "--headless", action="store_true",
@@ -55,8 +58,24 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--runs-dir", type=Path, default=Path("runs"))
     run.add_argument(
         "--plan-every-ms", type=int, default=None,
-        help="Override actor request cadence in ms (e.g. raise this to stay "
-             "under free-tier API rate limits)",
+        help="Override actor request cadence in ms (default 4000; one "
+             "request is in flight at a time)",
+    )
+    run.add_argument(
+        "--latency-prior-ms", type=int, default=None,
+        help="Assumed actor p95 latency in ms until real samples exist "
+             "(default 2000; raise for slow providers so the first plans "
+             "already start late enough)",
+    )
+    run.add_argument(
+        "--actor-reasoning-effort", default=None,
+        help="Gemini thinking level for the actor: low, medium, or high "
+             "(default low; omit with 'none' to not send the field)",
+    )
+    run.add_argument(
+        "--learner-reasoning-effort", default=None,
+        help="Gemini thinking level for the learner: low, medium, or high "
+             "(default medium; omit with 'none' to not send the field)",
     )
     run.add_argument(
         "--plan-delay-ms", type=int, default=None,
@@ -77,11 +96,43 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--game-port", type=int, default=8000)
     run.add_argument("--chrome-binary", default=None)
+
+    base = sub.add_parser(
+        "baseline",
+        help="Random-search baseline over the macro vocabulary (no LLM)",
+    )
+    base.add_argument("--episodes", type=int, default=10)
+    base.add_argument("--seed", type=int, default=0)
+    base.add_argument("--runs-dir", type=Path, default=Path("runs"))
+    base.add_argument("--game-port", type=int, default=8000)
+    base.add_argument("--chrome-binary", default=None)
+    base.add_argument(
+        "--headless", action="store_true",
+        help="Run Chrome headless (experimental: poor engine timing)",
+    )
+    base.add_argument("--max-episode-secs", type=float, default=None)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.command == "baseline":
+        config = Config(
+            headless=args.headless,
+            save_frames=False,
+            learning_enabled=False,
+            runs_dir=args.runs_dir,
+            game_port=args.game_port,
+            chrome_binary=args.chrome_binary,
+            **({"max_episode_secs": args.max_episode_secs}
+              if args.max_episode_secs is not None else {}),
+        )
+        try:
+            asyncio.run(run_baseline(config, args.episodes, args.seed))
+        except KeyboardInterrupt:
+            print("\ninterrupted", flush=True)
+        return 0
 
     if args.episodes > 1 and not args.save_frames and args.learning_enabled:
         print(
@@ -95,16 +146,31 @@ def main(argv: list[str] | None = None) -> int:
     api_key = resolve_api_key()
     if not api_key:
         print(
-            "note: no API key found (QWOP_LLM_API_KEY / OPENAI_API_KEY / "
-            "GOOGLE_API_KEY); continuing without an Authorization header "
-            "for a keyless-compatible server"
+            "note: no API key found (QWOP_LLM_API_KEY / GOOGLE_API_KEY / "
+            "GEMINI_API_KEY / OPENAI_API_KEY); continuing without an "
+            "Authorization header for a keyless-compatible server"
         )
 
     overrides = {}
+    for field_name, arg_value in (
+        ("actor_reasoning_effort", args.actor_reasoning_effort),
+        ("learner_reasoning_effort", args.learner_reasoning_effort),
+    ):
+        if arg_value is not None:
+            # 'none' means do not send the field at all.
+            overrides[field_name] = None if arg_value == "none" else arg_value
+    if args.actor_model is not None:
+        overrides["actor_model"] = args.actor_model
+    if args.learner_model is not None:
+        overrides["learner_model"] = args.learner_model
+    if args.api_base_url is not None:
+        overrides["api_base_url"] = args.api_base_url
     if args.plan_every_ms is not None:
         overrides["plan_every_ms"] = args.plan_every_ms
     if args.plan_delay_ms is not None:
         overrides["plan_delay_ms"] = args.plan_delay_ms
+    if args.latency_prior_ms is not None:
+        overrides["latency_prior_ms"] = args.latency_prior_ms
     if args.max_episode_secs is not None:
         overrides["max_episode_secs"] = args.max_episode_secs
     if args.eval_episodes is not None:
@@ -112,9 +178,6 @@ def main(argv: list[str] | None = None) -> int:
 
     config = Config(
         api_key=api_key,
-        actor_model=args.actor_model,
-        learner_model=args.learner_model,
-        api_base_url=args.api_base_url,
         headless=args.headless,
         save_frames=args.save_frames,
         learning_enabled=args.learning_enabled,

@@ -48,43 +48,67 @@ the `--headless` flag is experimental).
 
 ## Run
 
-Any OpenAI-compatible chat-completions endpoint works. The API key is taken
-from `QWOP_LLM_API_KEY`, `OPENAI_API_KEY`, or `GOOGLE_API_KEY`; keyless local
-servers work with no key at all.
+Both roles default to `gemini-3.7-flash` with pinned thinking levels
+(`reasoning_effort`, Google's OpenAI-compat mapping of Gemini thinking):
+the actor runs `low` — 3.7 otherwise defaults to medium, which turns each
+plan into a slow request — and the learner runs `medium`. The API key is
+taken from `QWOP_LLM_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or
+`OPENAI_API_KEY` (in that order); keyless local servers work with no key at
+all.
 
 ```bash
-# Google Gemini free tier (generous enough at the default macro cadence)
+# Google Gemini free tier — this is the default configuration, so just:
 export GOOGLE_API_KEY=...
-.venv/bin/python main.py run --episodes 6 \
-  --actor-model gemini-3.5-flash-lite \
-  --learner-model gemini-3.1-flash-lite \
-  --api-base-url https://generativelanguage.googleapis.com/v1beta/openai/ \
-  --plan-every-ms 4000 --max-episode-secs 30
+.venv/bin/python main.py run --episodes 6 --max-episode-secs 30
 
-# OpenAI
-export OPENAI_API_KEY=...
-.venv/bin/python main.py run --episodes 10
+# Cost baseline to A/B against (cheaper; disable thinking explicitly):
+.venv/bin/python main.py run --episodes 10 \
+  --actor-model gemini-3.5-flash-lite --actor-reasoning-effort none
 
 # Local (ollama/LM Studio/llama.cpp OpenAI-compatible server), no key needed
 .venv/bin/python main.py run --episodes 5 \
-  --api-base-url http://127.0.0.1:11434/v1/ --actor-model qwen2.5vl:7b
+  --api-base-url http://127.0.0.1:11434/v1/ --actor-model qwen2.5vl:7b \
+  --actor-reasoning-effort none
 ```
 
 Useful flags: `--no-learning` (fixed policy), `--no-frames` (skip PNGs;
-incompatible with learning), `--plan-delay-ms` (plan start floor — the runner
-raises this automatically above observed p95 latency), `--eval-episodes`
-(challenger evaluation window), `--max-episode-secs`, `--game-port`,
-`--headless`, `--chrome-binary`.
+incompatible with learning), `--plan-every-ms` (actor request cadence,
+default 4000 ms; one request is in flight at a time), `--plan-delay-ms`
+(plan start floor — the runner also raises the delay automatically above
+observed p95 latency, starting from `--latency-prior-ms`, default 2000),
+`--eval-episodes` (paired rounds per side in the arena), `--max-episode-secs`,
+`--actor-reasoning-effort` / `--learner-reasoning-effort` (low/medium/high;
+pass `none` to omit the field entirely), `--game-port`, `--headless`,
+`--chrome-binary`.
+
+## Vocabulary baseline
+
+Before trusting LLM results, establish what the macro vocabulary achieves
+mechanically: `baseline` plays episodes driven by random macro sequences
+with no model involved.
+
+```bash
+.venv/bin/python main.py baseline --episodes 10 --seed 0 --max-episode-secs 60
+```
+
+It prints per-episode distances and writes `baseline_summary.json` (mean net,
+best max) under `runs/<timestamp>-baseline-s<seed>/`. If random sequences
+already reach distance X, an LLM result below X says nothing about the
+policy text — compare against X before crediting the model.
 
 ## Learning protocol
 
 1. Episode 1 runs with the seed policy (`POLICY.md` if present, else neutral).
 2. The learner drafts a challenger policy from that episode's evidence
    (metrics + best-progress window + final-second screenshots).
-3. The next `--eval-episodes` (default 2) episodes run the challenger.
-4. The challenger is promoted only if its mean `net_distance` beats the
-   incumbent's by `--promotion-margin` meters; otherwise it is reverted.
-5. Repeat.
+3. The arena then plays `--eval-episodes` (default 2) *paired rounds*: each
+   round is one incumbent episode followed by one challenger episode, so
+   both sides are scored over equal numbers of fresh, same-era episodes.
+4. The challenger is promoted only if its mean `net_distance` over its
+   paired window beats the incumbent's window by
+   `--promotion-margin` meters; otherwise it is reverted.
+5. Repeat. Episodes with low plan coverage are excluded from both windows
+   and replayed; they never consume a round.
 
 Every version lives under `runs/<run_id>/policies/vNNN.md`, decisions are
 appended to `runs/<run_id>/policy_log.jsonl`, and the live policy is
@@ -103,11 +127,13 @@ runs/<run_id>/
   policy_log.jsonl           drafts, evaluations, promotions, reverts
   episodes/NNNN/
     summary.json             distances, terminal reason, request stats,
-                             planned_tick_fraction, latency p95
+                             planned_tick_fraction, latency p50/p95 (episode)
+                             plus rolling run-wide p95
     events.jsonl             one record per 100 ms tick (action, source,
                              keys, state, frame path)
-    actor_requests.jsonl     sent/completed/failed/rejected per request
-                             with latency, raw response, reject reason
+    actor_requests.jsonl     sent/completed/failed/rejected/canceled per
+                             request with latency, token usage, raw response,
+                             reject reason
     frames/NNNNNN.png        per-tick screenshots
     learner_input.json       evidence windows shown to the learner
     learner_output.json      learner response and validation result

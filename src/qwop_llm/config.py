@@ -25,11 +25,14 @@ GAME_KEYS: frozenset[str] = frozenset("qwop")
 
 
 def resolve_api_key(explicit: str | None = None) -> str | None:
+    # Google variables win: the default endpoint is Google's
+    # OpenAI-compatible layer, so a stale OPENAI_API_KEY must not shadow it.
     return (
         explicit
         or os.environ.get("QWOP_LLM_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
         or os.environ.get("GOOGLE_API_KEY")
+        or os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
     )
 
 
@@ -37,20 +40,28 @@ def resolve_api_key(explicit: str | None = None) -> str | None:
 class Config:
     # --- timing (section 5.1) ---
     control_ms: int = 100            # one action slot
-    plan_every_ms: int = 300         # cadence for launching actor requests
+    plan_every_ms: int = 4000         # cadence for launching actor requests
     plan_delay_ms: int = 500         # floor for how far ahead a new plan starts
     plan_steps: int = 10             # macro-actions per plan
     frame_offsets_ms: tuple[int, ...] = (-200, -100, 0)  # image panes, oldest -> newest
     hold_limit_ticks: int = 3        # repeat-last-action fallback budget (section 5.3)
     macro_slots: int = 5             # control slots covered by one macro-action
     latency_margin_slots: int = 3    # safety slots added over p95 actor latency
+    latency_prior_ms: int = 2000      # assumed p95 until real samples exist
     max_episode_secs: float = 120.0
 
     # --- models / api ---
-    api_base_url: str = "https://api.openai.com/v1/"
+    api_base_url: str = (
+        "https://generativelanguage.googleapis.com/v1beta/openai/"
+    )
     api_key: str | None = None       # optional: keyless OpenAI-compatible servers work
-    actor_model: str = "gpt-4o"
-    learner_model: str = "gpt-4o"
+    actor_model: str = "gemini-3.7-flash"
+    learner_model: str = "gemini-3.7-flash"
+    # Gemini thinking levels through the OpenAI-compat layer ("low",
+    # "medium", "high"; None omits the field). The actor must pin low:
+    # 3.7 defaults to medium, which turns each plan into a slow request.
+    actor_reasoning_effort: str | None = "low"
+    learner_reasoning_effort: str | None = "medium"
     request_timeout_s: float = 30.0
     use_structured_output: bool = True
 
