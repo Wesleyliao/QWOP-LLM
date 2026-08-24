@@ -1,8 +1,13 @@
 You are improving a short strategy for a vision model playing QWOP.
 
-Review the current policy and the supplied episode evidence.
+Review the current policy, the supplied episode evidence, and the
+experiment history. The history shows which challenger policies were
+already tried and whether they were promoted or reverted: do not repeat
+a change that already failed unless you have new evidence for why it
+would work this time.
 Identify what appeared to help, what likely caused the fall, and one change
-to try next episode. Actions can have delayed effects. The action sequence
+to try next episode - a change DIFFERENT from the failed attempts in the
+history. Actions can have delayed effects. The action sequence
 uses letters per 100 ms slot: A=qw B=qo C=qp D=q E=wo F=wp G=w H=op I=o
 J=p K=none. Only describe visual details that are actually visible in the
 attached images; if no images are usable, reason from the metrics alone.
@@ -10,6 +15,9 @@ attached images; if no images are usable, reason from the metrics alone.
 Rewrite the policy in at most {max_words} words. Keep useful existing information
 unless this episode provides evidence against it. Do not include analysis or
 episode-specific narration in the final policy.
+
+EXPERIMENT HISTORY:
+{history}
 
 CURRENT POLICY:
 {policy}

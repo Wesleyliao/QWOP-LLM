@@ -1,4 +1,4 @@
-"""Incumbent/challenger arena: matched, interleaved paired evaluation."""
+"""Incumbent/challenger arena: sequential paired evaluation with medians."""
 
 from qwop_llm.arena import PolicyArena
 
@@ -14,58 +14,102 @@ def test_incumbent_runs_first():
     assert not arena.in_evaluation()
 
 
-def test_paired_rounds_alternate_sides():
+def test_early_stop_promotes_when_margin_cleared_in_round_one():
     arena = PolicyArena(eval_episodes=2, promotion_margin_m=0.1)
     arena.incumbent_policy = "seed"
     arena.start_challenger(1, "cand")
-    # Round 1: incumbent first, then challenger.
+    # Round 1: incumbent 2.0, challenger 2.4 -> median edge 0.4 >= margin.
     assert arena.active() == (0, "seed")
     assert arena.record(_summary(0, 2.0), coverage_ok=True) is None
     assert arena.active() == (1, "cand")
-    assert arena.record(_summary(1, 2.4), coverage_ok=True) is None
-    # Round 2: same order again; decision only after the final challenger run.
-    assert arena.active() == (0, "seed")
-    assert arena.record(_summary(0, 2.2), coverage_ok=True) is None
+    decision = arena.record(_summary(1, 2.4), coverage_ok=True)
+    assert decision is not None and decision.promoted
+    assert decision.stopped_early and decision.rounds == 1
+    assert decision.incumbent_median == 2.0
+    assert decision.challenger_median == 2.4
     assert arena.active() == (1, "cand")
-    decision = arena.record(_summary(1, 3.0), coverage_ok=True)
-    assert decision is not None and decision.promoted
     assert not arena.in_evaluation()
-    assert arena.incumbent_version == 1
 
 
-def test_promotion_uses_fresh_windows_not_stale_history():
-    arena = PolicyArena(eval_episodes=1, promotion_margin_m=0.1)
-    arena.incumbent_policy = "seed"
-    # Pre-draft incumbent evidence must NOT count in the comparison: a
-    # single lucky old episode can no longer carry a promotion.
-    arena.incumbent_scores.append(-7.0)
-    arena.start_challenger(1, "cand")
-    assert arena.record(_summary(0, -5.0), coverage_ok=True) is None
-    decision = arena.record(_summary(1, -4.8), coverage_ok=True)
-    assert decision is not None and decision.promoted
-    assert decision.incumbent_mean == -5.0
-
-
-def test_revert_when_challenger_not_better():
-    arena = PolicyArena(eval_episodes=1, promotion_margin_m=0.1)
+def test_early_stop_reverts_when_incumbent_decisively_ahead():
+    arena = PolicyArena(eval_episodes=3, promotion_margin_m=0.5)
     arena.incumbent_policy = "seed"
     arena.start_challenger(1, "worse")
-    arena.record(_summary(0, 1.0), coverage_ok=True)
-    decision = arena.record(_summary(1, 1.05), coverage_ok=True)
+    arena.record(_summary(0, 5.0), coverage_ok=True)
+    decision = arena.record(_summary(1, 3.0), coverage_ok=True)
     assert decision is not None and not decision.promoted
-    assert arena.active() == (0, "seed")
+    assert decision.stopped_early and decision.rounds == 1
+
+
+def test_promotion_fires_when_margin_crosses_mid_budget():
+    arena = PolicyArena(eval_episodes=3, promotion_margin_m=0.1)
+    arena.incumbent_policy = "seed"
+    arena.start_challenger(1, "cand")
+    # Round 1: edge 0.05 -> indecisive, keep playing.
+    arena.record(_summary(0, 1.00), coverage_ok=True)
+    assert arena.record(_summary(1, 1.05), coverage_ok=True) is None
+    assert arena.in_evaluation()
+    # Round 2: medians 1.175 vs 1.05 -> decisive now (before budget 3).
+    assert arena.record(_summary(0, 1.10), coverage_ok=True) is None
+    decision = arena.record(_summary(1, 1.30), coverage_ok=True)
+    assert decision is not None and decision.promoted
+    assert decision.stopped_early is True and decision.rounds == 2
+    assert decision.challenger_median == 1.175
+    assert decision.incumbent_median == 1.05
+
+
+def test_budget_exhaustion_without_edge_keeps_incumbent():
+    # Sequential gate is conservative: no decisive median edge within the
+    # budget means the challenger was NOT proven - keep the incumbent.
+    arena = PolicyArena(eval_episodes=2, promotion_margin_m=0.5)
+    arena.incumbent_policy = "seed"
+    arena.start_challenger(1, "marginal")
+    arena.record(_summary(0, 1.00), coverage_ok=True)
+    arena.record(_summary(1, 1.20), coverage_ok=True)   # edge 0.2 < margin
+    assert arena.in_evaluation()                        # not decisive yet
+    arena.record(_summary(0, 1.10), coverage_ok=True)
+    decision = arena.record(_summary(1, 1.25), coverage_ok=True)  # budget out
+    assert decision is not None and not decision.promoted
+    assert decision.stopped_early is False
+
+
+def test_median_resists_a_single_disaster_run():
+    arena = PolicyArena(eval_episodes=3, min_eval_rounds=3,
+                        promotion_margin_m=0.5)
+    arena.incumbent_policy = "seed"
+    arena.start_challenger(1, "mostly_good")
+    # Challenger: one total collapse amid solid runs. A mean comparison
+    # would sink it (mean +1.33 < incumbent 5.1); the median survives.
+    arena.record(_summary(0, 5.0), coverage_ok=True)
+    arena.record(_summary(1, -9.0), coverage_ok=True)
+    arena.record(_summary(0, 5.1), coverage_ok=True)
+    arena.record(_summary(1, 6.0), coverage_ok=True)
+    arena.record(_summary(0, 5.2), coverage_ok=True)
+    decision = arena.record(_summary(1, 7.0), coverage_ok=True)
+    assert decision is not None and decision.promoted
+    assert decision.challenger_median == 6.0
+    assert decision.incumbent_median == 5.1
+
+
+def test_fresh_windows_exclude_stale_history():
+    arena = PolicyArena(eval_episodes=2, promotion_margin_m=0.1)
+    arena.incumbent_policy = "seed"
+    arena.incumbent_scores.append(-7.0)  # pre-draft evidence
+    arena.start_challenger(1, "cand")
+    arena.record(_summary(0, -5.0), coverage_ok=True)
+    decision = arena.record(_summary(1, -4.8), coverage_ok=True)
+    assert decision is not None and decision.promoted
+    assert decision.incumbent_median == -5.0
 
 
 def test_low_coverage_episode_does_not_consume_a_round():
     arena = PolicyArena(eval_episodes=1, promotion_margin_m=0.1)
     arena.incumbent_policy = "seed"
     arena.start_challenger(1, "lucky")
-    # Plan-starved incumbent episode: ignored, side replayed.
     assert arena.record(_summary(0, 9.9), coverage_ok=False) is None
     assert arena.incumbent_window == []
-    assert arena.active() == (0, "seed")  # still the incumbent's turn
+    assert arena.active() == (0, "seed")  # side replayed
     assert arena.record(_summary(0, 2.0), coverage_ok=True) is None
-    # Same for the challenger side.
     assert arena.record(_summary(1, 9.9), coverage_ok=False) is None
     assert arena.challenger_scores == []
     decision = arena.record(_summary(1, 5.0), coverage_ok=True)
@@ -76,13 +120,21 @@ def test_wrong_side_version_leaves_windows_untouched():
     arena = PolicyArena(eval_episodes=1, promotion_margin_m=0.1)
     arena.incumbent_policy = "seed"
     arena.start_challenger(1, "cand")
-    # Challenger ran while it was the incumbent's turn: not scored.
-    arena.record(_summary(1, 100.0), coverage_ok=True)
+    arena.record(_summary(1, 100.0), coverage_ok=True)  # wrong turn
     assert arena.challenger_scores == []
     assert arena.incumbent_window == []
-    assert not arena.in_evaluation() or True  # state unchanged either way
-    # The round still waits for a proper incumbent episode.
     assert arena._next_side == "incumbent"
+
+
+def test_min_eval_rounds_defers_the_first_verdict():
+    arena = PolicyArena(eval_episodes=2, min_eval_rounds=2,
+                        promotion_margin_m=0.1)
+    arena.incumbent_policy = "seed"
+    arena.start_challenger(1, "cand")
+    arena.record(_summary(0, 2.0), coverage_ok=True)
+    # Decisive on its own, but round one may not stop yet.
+    decision = arena.record(_summary(1, 9.0), coverage_ok=True)
+    assert decision is None and arena.in_evaluation()
 
 
 def test_incumbent_scores_accumulate_from_idle_episodes():

@@ -19,6 +19,7 @@ Review-driven behavior beyond the original design:
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from pathlib import Path
@@ -28,7 +29,6 @@ from .arena import ArenaDecision, PolicyArena, PolicyLog
 from .config import INDEX_TO_LETTER, Config
 from .environment import Frame, QWOPEnvironment
 from .learner import Learner, NEUTRAL_POLICY
-from .macros import expand_macros
 from .observation import Observation, ObservationBuffer, build_panes
 from .recorder import Recorder
 from .scheduler import ActionScheduler
@@ -96,6 +96,7 @@ class Runner:
         self.buffer = ObservationBuffer(config)
         self.arena = PolicyArena(
             eval_episodes=config.eval_episodes,
+            min_eval_rounds=config.min_eval_rounds,
             promotion_margin_m=config.promotion_margin_m,
         )
         self.policy_log = PolicyLog(self.recorder.run_dir)
@@ -106,7 +107,7 @@ class Runner:
         self.latencies_ms: list[float] = []
         self._episode_latencies: list[float] = []
         self.episode_dir: Path | None = None
-        self.ticks: list[dict] = []
+        self._episode_usage_tokens = 0
 
     def _load_or_seed_policy(self) -> str:
         path = Path(self.config.policy_path)
@@ -172,16 +173,23 @@ class Runner:
             "sent": 0, "installed": 0, "rejected": 0, "errors": 0, "canceled": 0,
         }
         self._episode_latencies = []
+        self._episode_usage_tokens = 0
         planned_ticks = 0
         inflight: asyncio.Task | None = None
         slot = 0
-
+        tick_overruns = 0
         try:
             while True:
                 deadline = episode_start + slot * cfg.control_ms / 1000.0
                 delay = deadline - time.monotonic()
                 if delay > 0:
                     await asyncio.sleep(delay)
+                else:
+                    # Sync Selenium work ate this tick's budget. Yield one
+                    # turn so the in-flight actor task keeps making
+                    # progress instead of inheriting our latency.
+                    tick_overruns += 1
+                    await asyncio.sleep(0)
 
                 scheduled = self.scheduler.action_for_slot(slot)
                 pressed = self.env.set_action(scheduled.action_index)
@@ -247,6 +255,13 @@ class Runner:
                         },
                     )
 
+                if inflight is not None and inflight.done():
+                    response = inflight.result()
+                    inflight = None
+                    requests[await self._install(response)] += 1
+                if state.done:
+                    break
+                slot += 1
         finally:
             self.env.release_all_keys()
             if inflight is not None and not inflight.done():
@@ -261,13 +276,21 @@ class Runner:
             fallback_counts,
             requests,
             planned_ticks,
+            tick_overruns,
         )
 
     async def _install(self, response: ActorResponse) -> str:
         """Record a completed actor response; returns the stats bucket."""
         assert self.episode_dir is not None
-        self._record_latency(response.latency_ms)
-        self._episode_latencies.append(response.latency_ms)
+        if response.ok:
+            # A 429/503 round trip is provider congestion, not actor
+            # latency; feeding it to the adaptive delay would make the
+            # scheduler think plans can start earlier than they can.
+            self._record_latency(response.latency_ms)
+            self._episode_latencies.append(response.latency_ms)
+            if isinstance((response.usage or {}).get("total_tokens"), (int, float)):
+                self._episode_usage_tokens += int(response.usage["total_tokens"])
+        usage = response.usage if response.ok else None
         record = {
             "event": "completed" if response.ok else "failed",
             "request_id": response.request_id,
@@ -275,7 +298,7 @@ class Runner:
             "target_slot": response.target_slot,
             "latency_ms": round(response.latency_ms, 1),
             "model": response.model,
-            "usage": response.usage,
+            "usage": usage,
             "error": response.error,
             "raw": response.raw_text[:2000],
             "actions": list(response.actions) if response.actions else None,
@@ -362,6 +385,7 @@ class Runner:
         fallback_counts: dict[str, int],
         requests: dict[str, int],
         planned_ticks: int,
+        tick_overruns: int,
     ) -> dict:
         ticks = self.ticks
         xs = [float(t["torso_x"]) for t in ticks]
@@ -381,13 +405,14 @@ class Runner:
             ),
             "actor_requests": requests,
             "fallback_ticks": fallback_counts,
-            "actor_latency_p50_ms": p50,
+            "usage_tokens_total": self._episode_usage_tokens,
+            "tick_overruns": tick_overruns,
             "actor_latency_p95_ms": p95,  # this episode only
             "run_actor_latency_p95_ms": p95_latency_ms(self.latencies_ms),
+            "policy_version": self.policy_version,
             "planned_tick_fraction": (
                 round(planned_ticks / len(ticks), 3) if ticks else 0.0
             ),
-            "actor_latency_p95_ms": p95_latency_ms(self.latencies_ms),
         }
         assert self.episode_dir is not None
         return self.recorder.finish_episode(self.episode_dir, summary)
@@ -395,6 +420,10 @@ class Runner:
     # -- gated learning (review items 3 and 5) --------------------------------
 
     async def _after_episode(self, episode_number: int, summary: dict) -> None:
+        if not self.config.learning_enabled:
+            return
+        fraction = summary["planned_tick_fraction"]
+        coverage_ok = fraction >= self.config.min_plan_fraction_for_learning
         decision = self.arena.record(summary, coverage_ok)
         if decision is not None:
             self._apply_decision(episode_number, decision)
@@ -436,8 +465,10 @@ class Runner:
             summary,
             self.previous_best,
         )
+        history = self._policy_history_text()
         learner_result = await self.learner.update_policy(
-            evidence, self.policy_text, episode_dir=self.episode_dir
+            evidence, self.policy_text, episode_dir=self.episode_dir,
+            history=history,
         )
         self.recorder.save_learner_output(
             self.episode_dir,
@@ -453,6 +484,7 @@ class Runner:
                 "model": learner_result.model,
                 "new_policy": learner_result.new_policy,
                 "raw": learner_result.raw_text,
+                "history_shown": history.splitlines(),
             },
         )
         if learner_result.ok and learner_result.new_policy:
@@ -470,8 +502,8 @@ class Runner:
             })
             print(
                 f"episode {episode_number}: drafted challenger v{version} "
-                f"(paired evaluation: {self.config.eval_episodes} rounds of "
-                "incumbent-vs-challenger)",
+                f"(paired evaluation: up to {self.config.eval_episodes} "
+                "incumbent-vs-challenger rounds)",
                 flush=True,
             )
         else:
@@ -492,15 +524,17 @@ class Runner:
         if decision.promoted:
             print(
                 f"episode {episode_number}: PROMOTED v{decision.challenger_version} "
-                f"({decision.challenger_mean:.2f}m vs "
-                f"{decision.incumbent_mean:.2f}m)",
+                f"(median {decision.challenger_median:+.2f}m vs "
+                f"{decision.incumbent_median:+.2f}m over {decision.rounds} "
+                f"round(s){', early stop' if decision.stopped_early else ''})",
                 flush=True,
             )
         else:
             print(
                 f"episode {episode_number}: kept v{decision.incumbent_version} "
-                f"({decision.incumbent_mean:.2f}m vs challenger "
-                f"{decision.challenger_mean:.2f}m): {decision.reason}",
+                f"(median {decision.incumbent_median:+.2f}m vs challenger "
+                f"{decision.challenger_median:+.2f}m over {decision.rounds} "
+                f"round(s)): {decision.reason}",
                 flush=True,
             )
         self.recorder.snapshot_policy(self.policy_text)
@@ -509,11 +543,48 @@ class Runner:
             "promoted": decision.promoted,
             "incumbent_version": decision.incumbent_version,
             "challenger_version": decision.challenger_version,
-            "incumbent_mean": decision.incumbent_mean,
-            "challenger_mean": decision.challenger_mean,
+            "incumbent_median": decision.incumbent_median,
+            "challenger_median": decision.challenger_median,
+            "rounds": decision.rounds,
+            "stopped_early": decision.stopped_early,
             "reason": decision.reason,
         })
 
+    def _policy_history_text(self, limit: int = 12) -> str:
+        """Compact experiment trail shown to the learner.
+
+        The learner must know what was already tried and rejected, or it
+        re-proposes the same failed change every cycle: this history is
+        the actual in-context learning signal across episodes.
+        """
+        path = self.recorder.run_dir / "policy_log.jsonl"
+        if not path.exists():
+            return "(no prior experiment history)"
+        events = [
+            json.loads(line)
+            for line in path.read_text().splitlines()
+            if line.strip()
+        ]
+        lines: list[str] = []
+        for event in events[-limit:]:
+            kind = event.get("event")
+            if kind == "decision":
+                lines.append(
+                    f"v{event['challenger_version']} vs v{event['incumbent_version']}: "
+                    f"{'PROMOTED' if event['promoted'] else 'REVERTED'} "
+                    f"(median {event['challenger_median']:+.2f}m vs "
+                    f"{event['incumbent_median']:+.2f}m over {event['rounds']} rounds)"
+                )
+            elif kind == "draft_skipped":
+                lines.append(
+                    f"ep{event['episode']}: no draft - plan coverage "
+                    f"{event['planned_tick_fraction']:.2f} too low to learn from"
+                )
+            elif kind == "draft_failed":
+                lines.append(
+                    f"ep{event['episode']}: learner failed ({event['error']})"
+                )
+        return "\n".join(lines) or "(no prior experiment history)"
     def _track_previous_best(self, summary: dict) -> None:
         best = self.previous_best
         if best is None or summary["net_distance"] > best.get("net_distance", -1e9):

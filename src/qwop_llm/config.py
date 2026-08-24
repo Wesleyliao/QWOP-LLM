@@ -66,8 +66,10 @@ class Config:
     use_structured_output: bool = True
 
     # --- learning gate (incumbent/challenger, section 8) ---
-    eval_episodes: int = 2           # episodes a challenger gets to prove itself
-    promotion_margin_m: float = 0.1  # required net_distance improvement to promote
+    eval_episodes: int = 2           # max paired rounds per arena decision
+    min_eval_rounds: int = 1         # rounds before an early stop may fire
+    promotion_margin_m: float = 0.5  # required median net_distance edge to promote;
+                                     # derive from your baseline spread, not intuition
     min_plan_fraction_for_learning: float = 0.3  # skip learning when coverage is lower
 
     # --- browser ---

@@ -89,6 +89,13 @@ with no model involved.
 
 ```bash
 .venv/bin/python main.py baseline --episodes 10 --seed 0 --max-episode-secs 60
+
+# Strong null hypothesis: one fixed macro rhythm repeated forever
+.venv/bin/python main.py baseline --episodes 5 --loop "DRIVE_A,DRIVE_B"
+
+# Hill-climb short loops (length <= 3 recommended): measures the
+# vocabulary's mechanical ceiling without spending API tokens
+.venv/bin/python main.py search --loop-length 2 --candidates 12 --episodes 2
 ```
 
 It prints per-episode distances and writes `baseline_summary.json` (mean net,
@@ -100,15 +107,24 @@ policy text — compare against X before crediting the model.
 
 1. Episode 1 runs with the seed policy (`POLICY.md` if present, else neutral).
 2. The learner drafts a challenger policy from that episode's evidence
-   (metrics + best-progress window + final-second screenshots).
-3. The arena then plays `--eval-episodes` (default 2) *paired rounds*: each
-   round is one incumbent episode followed by one challenger episode, so
-   both sides are scored over equal numbers of fresh, same-era episodes.
-4. The challenger is promoted only if its mean `net_distance` over its
-   paired window beats the incumbent's window by
-   `--promotion-margin` meters; otherwise it is reverted.
+   (metrics + best-progress window + final-second screenshots) *and the
+   experiment history*: the tail of `policy_log.jsonl` (which challengers
+   were tried, their median scores, promoted or reverted), so it stops
+   re-proposing failed ideas.
+3. The arena then plays up to `--eval-episodes` (default 2) *paired rounds*:
+   each round is one incumbent episode followed by one challenger episode,
+   so both sides are scored over equal numbers of fresh, same-era episodes.
+4. After every round the medians are compared. If either side leads by
+   more than `--promotion-margin` meters, the decision fires immediately
+   (early stop). If the budget runs out without a decisive edge, the
+   incumbent is kept — promotion requires proof, not a coin flip.
 5. Repeat. Episodes with low plan coverage are excluded from both windows
    and replayed; they never consume a round.
+
+Set `--promotion-margin` from your baseline spread
+(`baseline_summary.json` reports the per-episode distribution), not from
+intuition: with 1–3 episode windows, a margin below that spread promotes
+on noise.
 
 Every version lives under `runs/<run_id>/policies/vNNN.md`, decisions are
 appended to `runs/<run_id>/policy_log.jsonl`, and the live policy is
@@ -116,6 +132,15 @@ appended to `runs/<run_id>/policy_log.jsonl`, and the live policy is
 contaminate each other. Episodes whose plan coverage
 (`planned_tick_fraction` in `summary.json`) falls below the gate are excluded
 from learning entirely.
+
+### Reading results honestly
+
+Run the vocabulary baselines first. If `search` finds a fixed macro loop
+that beats the LLM actor's median distance — likely; early experiments
+already found one — the realtime vision layer is not adding control
+information at these latencies, and the interesting experiment becomes
+"policy-as-program": have the learner emit a deterministic loop instead of
+prose and A/B it against live re-planning through the same arena.
 
 ## Artifacts
 

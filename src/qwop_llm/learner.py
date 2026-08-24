@@ -93,12 +93,14 @@ class Learner:
         return pngs
 
     def build_messages(
-        self, evidence: dict, current_policy: str, episode_dir: Path
+        self, evidence: dict, current_policy: str, episode_dir: Path,
+        history: str = "",
     ) -> list[dict]:
         prompt = self._prompt_template.format(
             max_words=self.config.policy_max_words,
             policy=current_policy.strip() or "(empty)",
             evidence=json.dumps(evidence, indent=2),
+            history=history or "(no prior experiment history)",
         )
         content: list[dict] = [{"type": "text", "text": prompt}]
         for window_key in ("best_progress_window", "final_second_before_fall"):
@@ -115,7 +117,8 @@ class Learner:
         return [{"role": "user", "content": content}]
 
     async def update_policy(
-        self, evidence: dict, current_policy: str, episode_dir: Path
+        self, evidence: dict, current_policy: str, episode_dir: Path,
+        history: str = "",
     ) -> LearnerResult:
         started = time.monotonic()
 
@@ -125,9 +128,10 @@ class Learner:
                 latency_ms=(time.monotonic() - started) * 1000.0,
                 model=self.config.learner_model,
             )
-
         try:
-            messages = self.build_messages(evidence, current_policy, episode_dir)
+            messages = self.build_messages(
+                evidence, current_policy, episode_dir, history=history
+            )
         except FrameLoadError as exc:
             return result(ok=False, new_policy=None, error=str(exc), raw="")
 

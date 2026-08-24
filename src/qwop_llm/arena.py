@@ -1,18 +1,24 @@
-"""Incumbent/challenger gate for policy updates (review item 5).
+"""Incumbent/challenger gate for policy updates (review items 2 and 5).
 
-Rewriting the only policy after every episode lets noisy evidence cause
-drift. The arena instead runs a matched, interleaved comparison:
+QWOP episode distances are high-variance and heavy-tailed, so a mean
+over a fixed two-episode window promotes mostly on noise. The arena
+therefore runs a matched, interleaved comparison with *sequential*
+stopping:
 
 1. An episode is run with the incumbent policy; the learner drafts a
    challenger from its evidence.
-2. The arena then plays `eval_episodes` *paired rounds*. Each round is
-   one incumbent episode followed by one challenger episode, so both
-   sides are measured over the same number of fresh, same-era episodes
-   (no comparison of a short challenger window against stale incumbent
-   history).
-3. The challenger is promoted only if its mean over its fresh window
-   beats the incumbent's fresh-window mean by `promotion_margin_m`
-   (net_distance, meters).
+2. The arena plays paired rounds - one incumbent episode followed by one
+   challenger episode - so both sides are scored over equal numbers of
+   fresh, same-era episodes.
+3. After every round it compares medians. If the difference already
+   clears `promotion_margin_m` in either direction, the decision fires
+   immediately (no budget wasted on a foregone conclusion). Otherwise
+   rounds continue up to `eval_episodes` (the budget), where the median
+   comparison decides.
+
+Set `promotion_margin_m` from the per-episode distance spread of your
+baseline runs (`runs/*baseline*/baseline_summary.json` reports the
+distribution), not from intuition about what "better" means.
 
 Episodes whose plan coverage fell below the learning gate are excluded
 from both sides and replayed: a plan-starved episode says nothing about
@@ -25,6 +31,7 @@ trail is replayable.
 from __future__ import annotations
 
 import json
+import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,15 +41,18 @@ class ArenaDecision:
     promoted: bool
     challenger_version: int
     incumbent_version: int
-    incumbent_mean: float
-    challenger_mean: float
+    incumbent_median: float
+    challenger_median: float
+    rounds: int
+    stopped_early: bool
     reason: str
 
 
 @dataclass
 class PolicyArena:
-    eval_episodes: int
+    eval_episodes: int              # max paired rounds per decision (budget)
     promotion_margin_m: float
+    min_eval_rounds: int = 1        # rounds before an early stop may fire
     metric: str = "net_distance"
     incumbent_version: int = 0
     incumbent_policy: str = ""
@@ -92,32 +102,41 @@ class PolicyArena:
             ):
                 self.challenger_scores.append(score)
                 self._next_side = "incumbent"
-                if (
-                    len(self.challenger_scores) >= self.eval_episodes
-                    and len(self.incumbent_window) >= self.eval_episodes
-                ):
-                    decision = self._decide()
+                rounds = len(self.challenger_scores)
+                if rounds >= max(1, self.min_eval_rounds):
+                    diff = (
+                        statistics.median(self.challenger_scores)
+                        - statistics.median(self.incumbent_window)
+                    )
+                    if abs(diff) >= self.promotion_margin_m:
+                        return self._decide(stopped_early=True)
+                if rounds >= self.eval_episodes:
+                    decision = self._decide(stopped_early=False)
             # Any other combination means the wrong policy ran an episode;
             # leave the windows untouched rather than poison the comparison.
         elif version == self.incumbent_version and coverage_ok:
             self.incumbent_scores.append(score)
         return decision
 
-    def _decide(self) -> ArenaDecision:
+    def _decide(self, *, stopped_early: bool) -> ArenaDecision:
         assert self.challenger_policy is not None
-        incumbent_mean = sum(self.incumbent_window) / len(self.incumbent_window)
-        challenger_mean = sum(self.challenger_scores) / len(self.challenger_scores)
-        if challenger_mean >= incumbent_mean + self.promotion_margin_m:
+        incumbent_median = statistics.median(self.incumbent_window)
+        challenger_median = statistics.median(self.challenger_scores)
+        rounds = len(self.challenger_scores)
+        promoted = challenger_median >= incumbent_median + self.promotion_margin_m
+        window = f"{rounds} paired round(s)"
+        if promoted:
             decision = ArenaDecision(
                 promoted=True,
                 challenger_version=self.challenger_version,
                 incumbent_version=self.incumbent_version,
-                incumbent_mean=incumbent_mean,
-                challenger_mean=challenger_mean,
+                incumbent_median=incumbent_median,
+                challenger_median=challenger_median,
+                rounds=rounds,
+                stopped_early=stopped_early,
                 reason=(
-                    "challenger beat incumbent over "
-                    f"{len(self.challenger_scores)} paired rounds by the "
-                    "required margin"
+                    f"challenger beat incumbent by the required margin "
+                    f"({window}, {'early stop' if stopped_early else 'budget'})"
                 ),
             )
             self.incumbent_version = self.challenger_version
@@ -128,12 +147,14 @@ class PolicyArena:
                 promoted=False,
                 challenger_version=self.challenger_version,
                 incumbent_version=self.incumbent_version,
-                incumbent_mean=incumbent_mean,
-                challenger_mean=challenger_mean,
+                incumbent_median=incumbent_median,
+                challenger_median=challenger_median,
+                rounds=rounds,
+                stopped_early=stopped_early,
                 reason=(
-                    "challenger did not beat incumbent over "
-                    f"{len(self.challenger_scores)} paired rounds by "
-                    f"{self.promotion_margin_m} m"
+                    f"challenger did not beat incumbent by "
+                    f"{self.promotion_margin_m} m ({window}, "
+                    f"{'early stop' if stopped_early else 'budget'})"
                 ),
             )
             self.incumbent_scores = list(self.incumbent_window)

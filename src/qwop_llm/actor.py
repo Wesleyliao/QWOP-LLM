@@ -9,6 +9,7 @@ rejects it we retry once with plain JSON instructions.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -166,9 +167,9 @@ class ActorClient:
         payload: dict = {
             "model": self.config.actor_model,
             "messages": self.build_messages(request),
-            # Ten macro names need nowhere near 2000 tokens; a tight cap
-            # bounds tail latency and discourages hidden reasoning.
-            "max_tokens": 256,
+            # Room for a pretty-printed ten-name JSON array plus slack;
+            # still tight enough to bound tail latency.
+            "max_tokens": 512,
         }
         if self.config.actor_reasoning_effort:
             payload["reasoning_effort"] = self.config.actor_reasoning_effort
@@ -177,14 +178,7 @@ class ActorClient:
                 "type": "json_schema",
                 "json_schema": plan_json_schema(self.config.plan_steps),
             }
-        response = await self._client.post("/chat/completions", json=payload)
-        if response.status_code == 400 and not self._minimal_mode:
-            # Provider rejected structured output (or the extras around
-            # it); retry once with the bare minimum and stay there.
-            self._minimal_mode = True
-            payload.pop("response_format", None)
-            payload.pop("reasoning_effort", None)
-            response = await self._client.post("/chat/completions", json=payload)
+        response = await self._post_with_backoff(payload)
         response.raise_for_status()
         data = response.json()
         choices = data.get("choices") or []
@@ -192,6 +186,29 @@ class ActorClient:
             raise ValueError(f"empty completion choices: {data}")
         usage = data.get("usage") or None
         return content_text(choices[0].get("message", {}).get("content")), usage
+
+    async def _post_with_backoff(self, payload: dict):
+        """POST with bounded retries on transient provider errors.
+
+        Free-tier endpoints answer 429/503 immediately when quota is
+        exhausted; honoring Retry-After keeps plans flowing instead of
+        burning the whole cadence on rejected calls.
+        """
+        last = None
+        for attempt in range(3):
+            response = await self._client.post("/chat/completions", json=payload)
+            if response.status_code not in (429, 503):
+                return response
+            last = response
+            retry_after = response.headers.get("retry-after")
+            try:
+                wait_s = float(retry_after)
+            except (TypeError, ValueError):
+                wait_s = 4.0 * (attempt + 1)
+            await asyncio.sleep(min(wait_s, 20.0))
+        return last
+
+
 
 
     async def plan(self, request: ActorRequest) -> ActorResponse:
@@ -212,6 +229,7 @@ class ActorClient:
     def _result(
         self, request: ActorRequest, started: float, *, ok: bool,
         actions: tuple[str, ...] | None, error: str | None, raw: str,
+        usage: dict | None = None,
     ) -> ActorResponse:
         return ActorResponse(
             request_id=request.request_id or uuid.uuid4().hex[:12],

@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from qwop_llm.baseline import run_baseline  # noqa: E402
 from qwop_llm.config import Config, resolve_api_key  # noqa: E402
+from qwop_llm.search import run_search  # noqa: E402
 from qwop_llm.runner import Runner  # noqa: E402
 
 
@@ -103,8 +104,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     base.add_argument("--episodes", type=int, default=10)
     base.add_argument("--seed", type=int, default=0)
+    base.add_argument(
+        "--loop", default=None,
+        help="Comma-separated macro names repeated forever (e.g. "
+             "'DRIVE_A,DRIVE_B') - the deterministic null hypothesis. "
+             "Omit for uniformly random sequences.",
+    )
     base.add_argument("--runs-dir", type=Path, default=Path("runs"))
     base.add_argument("--game-port", type=int, default=8000)
+    search = sub.add_parser(
+        "search",
+        help="Hill-climb deterministic macro loops (no LLM); measures the "
+             "vocabulary ceiling and the strong null for the LLM actor",
+    )
+    search.add_argument("--loop-length", type=int, default=2)
+    search.add_argument("--candidates", type=int, default=12,
+                        help="Total candidate evaluations (budget)")
+    search.add_argument("--episodes", type=int, default=2,
+                        help="Episodes per candidate; median net is the score")
+    search.add_argument("--seed", type=int, default=0)
+    search.add_argument("--runs-dir", type=Path, default=Path("runs"))
+    search.add_argument("--game-port", type=int, default=8000)
+    search.add_argument("--chrome-binary", default=None)
+    search.add_argument("--headless", action="store_true")
+    search.add_argument("--max-episode-secs", type=float, default=20.0)
     base.add_argument("--chrome-binary", default=None)
     base.add_argument(
         "--headless", action="store_true",
@@ -117,7 +140,43 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
+    if args.command == "search":
+        config = Config(
+            headless=args.headless,
+            save_frames=False,
+            learning_enabled=False,
+            runs_dir=args.runs_dir,
+            game_port=args.game_port,
+            chrome_binary=args.chrome_binary,
+            max_episode_secs=args.max_episode_secs,
+        )
+        try:
+            asyncio.run(run_search(
+                config,
+                loop_length=args.loop_length,
+                episodes_per_candidate=args.episodes,
+                max_candidates=args.candidates,
+                seed=args.seed,
+            ))
+        except KeyboardInterrupt:
+            print("\ninterrupted", flush=True)
+        return 0
+
     if args.command == "baseline":
+        loop = None
+        if args.loop:
+            from qwop_llm.macros import MACRO_NAMES
+
+            names = tuple(n.strip() for n in args.loop.split(",") if n.strip())
+            unknown = [n for n in names if n not in MACRO_NAMES]
+            if unknown:
+                print(
+                    f"error: unknown macro(s) {unknown}; "
+                    f"vocabulary: {list(MACRO_NAMES)}",
+                    file=sys.stderr,
+                )
+                return 2
+            loop = names
         config = Config(
             headless=args.headless,
             save_frames=False,
@@ -129,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
               if args.max_episode_secs is not None else {}),
         )
         try:
-            asyncio.run(run_baseline(config, args.episodes, args.seed))
+            asyncio.run(run_baseline(config, args.episodes, args.seed, loop=loop))
         except KeyboardInterrupt:
             print("\ninterrupted", flush=True)
         return 0
