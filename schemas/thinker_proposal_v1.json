@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qwop-llm.local/schemas/thinker-proposal-v1.json",
+  "title": "QWOP FSM thinker proposal v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/mutationProposal"
+    },
+    {
+      "$ref": "#/$defs/seedProposal"
+    }
+  ],
+  "$defs": {
+    "requestId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "evidenceRecordIds": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      }
+    },
+    "predictedEffect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metric",
+        "direction",
+        "mechanism"
+      ],
+      "properties": {
+        "metric": {
+          "enum": [
+            "upright_survival_s",
+            "distance_auc_m_s",
+            "max_forward_distance_m",
+            "net_distance_m"
+          ]
+        },
+        "direction": {
+          "enum": [
+            "increase",
+            "decrease"
+          ]
+        },
+        "mechanism": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      }
+    },
+    "mutation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "path",
+        "expected",
+        "value"
+      ],
+      "properties": {
+        "op": {
+          "const": "replace"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "expected": true,
+        "value": true
+      }
+    },
+    "common": {
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "request_id",
+        "parent_controller_sha256",
+        "proposal_kind",
+        "evidence_record_ids",
+        "hypothesis",
+        "predicted_effect",
+        "mutation"
+      ],
+      "properties": {
+        "protocol_version": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/requestId"
+        },
+        "evidence_record_ids": {
+          "$ref": "#/$defs/evidenceRecordIds"
+        },
+        "hypothesis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "predicted_effect": {
+          "$ref": "#/$defs/predictedEffect"
+        }
+      }
+    },
+    "mutationProposal": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/common"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol_version",
+            "request_id",
+            "parent_controller_sha256",
+            "proposal_kind",
+            "evidence_record_ids",
+            "hypothesis",
+            "predicted_effect",
+            "mutation"
+          ],
+          "properties": {
+            "protocol_version": true,
+            "request_id": true,
+            "parent_controller_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "proposal_kind": {
+              "const": "mutation"
+            },
+            "evidence_record_ids": true,
+            "hypothesis": true,
+            "predicted_effect": true,
+            "mutation": {
+              "$ref": "#/$defs/mutation"
+            }
+          }
+        }
+      ]
+    },
+    "seedProposal": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/common"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol_version",
+            "request_id",
+            "parent_controller_sha256",
+            "proposal_kind",
+            "evidence_record_ids",
+            "hypothesis",
+            "predicted_effect",
+            "mutation",
+            "controller"
+          ],
+          "properties": {
+            "protocol_version": true,
+            "request_id": true,
+            "parent_controller_sha256": {
+              "type": "null"
+            },
+            "proposal_kind": {
+              "const": "seed"
+            },
+            "evidence_record_ids": true,
+            "hypothesis": true,
+            "predicted_effect": true,
+            "mutation": {
+              "type": "null"
+            },
+            "controller": {
+              "type": "object"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

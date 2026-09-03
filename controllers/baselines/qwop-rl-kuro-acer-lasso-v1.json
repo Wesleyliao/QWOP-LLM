@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "controller_id": "qwop-rl-kuro-acer-lasso-v1",
+  "tick_ms": 100,
+  "initial_state": "phase_00",
+  "states": {
+    "phase_00": {"keys": ["w", "o"], "min_ticks": 2, "max_ticks": 2, "transitions": [], "timeout_state": "phase_01"},
+    "phase_01": {"keys": ["o"], "min_ticks": 3, "max_ticks": 3, "transitions": [], "timeout_state": "phase_02"},
+    "phase_02": {"keys": ["q", "p"], "min_ticks": 2, "max_ticks": 2, "transitions": [], "timeout_state": "phase_03"},
+    "phase_03": {"keys": ["o"], "min_ticks": 1, "max_ticks": 1, "transitions": [], "timeout_state": "phase_04"},
+    "phase_04": {"keys": ["q", "p"], "min_ticks": 3, "max_ticks": 3, "transitions": [], "timeout_state": "phase_05"},
+    "phase_05": {"keys": ["w", "o"], "min_ticks": 5, "max_ticks": 5, "transitions": [], "timeout_state": "phase_06"},
+    "phase_06": {"keys": ["w"], "min_ticks": 1, "max_ticks": 1, "transitions": [], "timeout_state": "phase_07"},
+    "phase_07": {"keys": ["o"], "min_ticks": 4, "max_ticks": 4, "transitions": [], "timeout_state": "phase_08"},
+    "phase_08": {"keys": ["q", "p"], "min_ticks": 2, "max_ticks": 2, "transitions": [], "timeout_state": "phase_09"},
+    "phase_09": {"keys": ["w", "o"], "min_ticks": 6, "max_ticks": 6, "transitions": [], "timeout_state": "phase_10"},
+    "phase_10": {"keys": ["o"], "min_ticks": 3, "max_ticks": 3, "transitions": [], "timeout_state": "phase_11"},
+    "phase_11": {"keys": ["q", "p"], "min_ticks": 6, "max_ticks": 6, "transitions": [], "timeout_state": "phase_12"},
+    "phase_12": {"keys": ["w", "o"], "min_ticks": 1, "max_ticks": 1, "transitions": [], "timeout_state": "phase_13"},
+    "phase_13": {"keys": ["q", "p"], "min_ticks": 1, "max_ticks": 1, "transitions": [], "timeout_state": "phase_14"},
+    "phase_14": {"keys": ["w", "o"], "min_ticks": 3, "max_ticks": 3, "transitions": [], "timeout_state": "phase_15"},
+    "phase_15": {"keys": ["w"], "min_ticks": 3, "max_ticks": 3, "transitions": [], "timeout_state": "phase_16"},
+    "phase_16": {"keys": ["w", "o"], "min_ticks": 2, "max_ticks": 2, "transitions": [], "timeout_state": "phase_17"},
+    "phase_17": {"keys": ["o"], "min_ticks": 4, "max_ticks": 4, "transitions": [], "timeout_state": "phase_18"},
+    "phase_18": {"keys": ["q", "p"], "min_ticks": 10, "max_ticks": 10, "transitions": [], "timeout_state": "phase_19"},
+    "phase_19": {"keys": ["w"], "min_ticks": 7, "max_ticks": 7, "transitions": [], "timeout_state": "phase_20"},
+    "phase_20": {"keys": ["w", "o"], "min_ticks": 1, "max_ticks": 1, "transitions": [], "timeout_state": "phase_21"},
+    "phase_21": {"keys": ["o"], "min_ticks": 5, "max_ticks": 5, "transitions": [], "timeout_state": "phase_22"},
+    "phase_22": {"keys": ["q", "p"], "min_ticks": 8, "max_ticks": 8, "transitions": [], "timeout_state": "phase_23"},
+    "phase_23": {"keys": ["w", "o"], "min_ticks": 2, "max_ticks": 2, "transitions": [], "timeout_state": "phase_12"}
+  }
+}

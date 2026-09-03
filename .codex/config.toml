@@ -1,0 +1,5 @@
+# Stable repository-wide Codex defaults only. Task-specific FSM behavior lives
+# in the explicit repo-local skill under .agents/skills/.
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 3

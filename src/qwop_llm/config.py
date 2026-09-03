@@ -8,6 +8,7 @@ plan delay to observed actor latency (section 5.1: "measure and tune").
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -115,6 +116,13 @@ class Config:
             problems.append("plan_delay_ms must be at least one control slot")
         if self.eval_episodes < 1:
             problems.append("eval_episodes must be at least 1")
+        if (
+            isinstance(self.max_episode_secs, bool)
+            or not isinstance(self.max_episode_secs, (int, float))
+            or not math.isfinite(self.max_episode_secs)
+            or self.max_episode_secs <= 0
+        ):
+            problems.append("max_episode_secs must be a finite positive number")
         if any(offset % self.control_ms for offset in self.frame_offsets_ms):
             problems.append("frame_offsets_ms must be multiples of control_ms")
         return problems

@@ -28,12 +28,40 @@ def _append_jsonl(path: Path, payload: dict) -> None:
 class Recorder:
     def __init__(self, config: Config, run_id: str | None = None):
         self.config = config
-        self.run_id = run_id or time.strftime("%Y%m%d-%H%M%S")
-        self.run_dir = Path(config.runs_dir) / self.run_id
-        self.run_dir.mkdir(parents=True, exist_ok=True)
+        requested_id = run_id or time.strftime("%Y%m%d-%H%M%S")
+        runs_dir = Path(config.runs_dir)
+        runs_dir.mkdir(parents=True, exist_ok=True)
+
+        # Creating the directory is the reservation operation.  A timestamp
+        # has only one-second resolution, so two runs can legitimately ask for
+        # the same ID.  Reusing that directory would append new events to an
+        # old experiment and silently destroy the comparison boundary.
+        for collision in range(10_000):
+            candidate = (
+                requested_id
+                if collision == 0
+                else f"{requested_id}-{collision:03d}"
+            )
+            candidate_dir = runs_dir / candidate
+            try:
+                candidate_dir.mkdir(exist_ok=False)
+            except FileExistsError:
+                continue
+            self.run_id = candidate
+            self.run_dir = candidate_dir
+            break
+        else:  # pragma: no cover - would require 10,000 simultaneous runs
+            raise RuntimeError(
+                f"could not reserve a unique run directory for {requested_id!r}"
+            )
 
     def write_config(self, config: Config) -> None:
-        _write_json(self.run_dir / "config.json", asdict(config))
+        payload = asdict(config)
+        # Run metadata must be reconstructable, but credentials are not an
+        # experimental parameter and must never be copied into artifacts.
+        if payload.get("api_key"):
+            payload["api_key"] = "<redacted>"
+        _write_json(self.run_dir / "config.json", payload)
 
     def snapshot_policy(self, policy_text: str) -> None:
         (self.run_dir / "POLICY.md").write_text(policy_text)

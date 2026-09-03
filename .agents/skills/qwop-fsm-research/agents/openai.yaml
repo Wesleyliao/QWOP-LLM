@@ -1,0 +1,6 @@
+interface:
+  display_name: "QWOP FSM Distillation"
+  short_description: "Distill and iteratively improve QWOP FSM controllers"
+  default_prompt: "Use $qwop-fsm-research to advance the Kuro-teacher-assisted FSM experiment by one population-screened, evidence-backed step. Do not run the browser or call any model API. If a candidate is already pending and lacks live evidence, generate nothing and return the exact command I should run."
+policy:
+  allow_implicit_invocation: false

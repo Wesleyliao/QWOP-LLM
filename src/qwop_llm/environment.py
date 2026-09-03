@@ -16,7 +16,8 @@ import base64
 import functools
 import threading
 import time
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.chrome.options import Options
 
 from .config import ACTION_KEYS, GAME_KEYS, Config
+from .state_features import build_state_features, finite_float
 
 # DOM keyCode values for keys the game binds: q/w/o/p gameplay, r + space for
 # reset (matching the QWOP-RL environment's reset gesture).
@@ -53,6 +55,25 @@ class GameState:
     torso_y: float
     done: bool
     timed_out: bool
+    # Flat, numeric controller inputs.  This trailing default keeps the
+    # original six-argument constructor backwards compatible.
+    features: Mapping[str, float] = field(
+        default_factory=dict, compare=False, hash=False
+    )
+
+
+@dataclass(frozen=True)
+class BrowserObservation:
+    """One atomic browser read, including the source values behind features.
+
+    Normal controllers should consume :attr:`state`.  Demonstration recorders
+    retain the raw mappings so a legacy observation contract can be rebuilt
+    exactly without issuing a second, temporally different browser read.
+    """
+
+    state: GameState
+    raw_game_state: Mapping[str, object] = field(compare=False, hash=False)
+    raw_body_state: Mapping[str, object] = field(compare=False, hash=False)
 
 
 class _GameServer:
@@ -92,11 +113,30 @@ class QWOPEnvironment:
         self._pressed: set[str] = set()
         self._canvas_rect: dict | None = None
         self._next_frame_id = 0
+        self._previous_features: dict[str, float] | None = None
+        self._previous_score_time: float | None = None
         self._driver.get(f"http://127.0.0.1:{self._server.port}/Athletics.html")
         self._wait_for_game_ready()
         self._ensure_running()
 
     # -- lifecycle -----------------------------------------------------------
+
+    @property
+    def browser_provenance(self) -> dict[str, str | None]:
+        """Stable browser/driver identity for execution-cohort comparisons."""
+
+        capabilities = self._driver.capabilities or {}
+        chrome = capabilities.get("chrome")
+        chrome = chrome if isinstance(chrome, Mapping) else {}
+        driver_version = chrome.get("chromedriverVersion")
+        if isinstance(driver_version, str):
+            driver_version = driver_version.split(" ", 1)[0]
+        return {
+            "browser_name": capabilities.get("browserName"),
+            "browser_version": capabilities.get("browserVersion"),
+            "driver_version": driver_version,
+            "platform_name": capabilities.get("platformName"),
+        }
 
     def _make_driver(self) -> webdriver.Chrome:
         opts = Options()
@@ -304,28 +344,65 @@ class QWOPEnvironment:
         self._canvas_rect = self._driver.execute_script(_CANVAS_RECT_JS)
         return self._canvas_rect
 
-    def read_state(self) -> GameState:
-        game_state, body_state = self._driver.execute_script(
+    def read_observation(self) -> BrowserObservation:
+        """Read scalar, feature, and raw browser state in one JS round trip."""
+
+        raw_game_state, raw_body_state = self._driver.execute_script(
             "return [globalgamestate, globalbodystate];"
         )
+        game_state = raw_game_state if isinstance(raw_game_state, Mapping) else {}
+        body_state = raw_body_state if isinstance(raw_body_state, Mapping) else {}
         torso = body_state.get("torso", {}) or {}
-        score_time = float(game_state.get("scoreTime") or 0)
+        torso = torso if isinstance(torso, Mapping) else {}
+        score_time = finite_float(game_state.get("scoreTime"))
+        continuing_episode = (
+            self._previous_score_time is not None
+            and score_time >= self._previous_score_time
+        )
+        dt_s = (
+            score_time - self._previous_score_time
+            if continuing_episode and score_time > self._previous_score_time
+            else None
+        )
+        features = build_state_features(
+            body_state,
+            previous_features=self._previous_features if continuing_episode else None,
+            dt_s=dt_s,
+        )
+        self._previous_features = features
+        self._previous_score_time = score_time
         timed_out = score_time >= self.config.max_episode_secs
         done = bool(game_state.get("gameEnded")) or bool(game_state.get("gameOver")) or timed_out
-        return GameState(
-            score=float(game_state.get("score") or 0),
+        state = GameState(
+            score=finite_float(game_state.get("score")),
             score_time=score_time,
-            torso_x=float(torso.get("position_x") or 0),
-            torso_y=float(torso.get("position_y") or 0),
+            torso_x=features["torso.x"],
+            torso_y=features["torso.y"],
             done=done,
             timed_out=timed_out,
+            features=features,
         )
+        return BrowserObservation(
+            state=state,
+            raw_game_state=game_state,
+            raw_body_state=body_state,
+        )
+
+    def read_state(self) -> GameState:
+        """Read the normalized controller state.
+
+        This compatibility wrapper intentionally delegates to the atomic raw
+        observation path so all readers share identical history semantics.
+        """
+
+        return self.read_observation().state
 
     # -- reset ---------------------------------------------------------------
 
     def reset(self) -> None:
         """Restart the run with an R + space tap, then wait for a fresh state."""
         self.release_all_keys()
+        self._clear_state_history()
         for key in ("r", " "):
             self._send_key(key, True)
         time.sleep(0.05)
@@ -339,6 +416,41 @@ class QWOPEnvironment:
                 # A fresh scoreTime is wall-clock based and proves nothing
                 # about the simulation; verify the engine actually steps.
                 self._ensure_running()
+                # The readiness read above must not become the previous sample
+                # for the episode's first actual control observation.
+                self._clear_state_history()
                 return
             time.sleep(0.1)
         raise RuntimeError("QWOP did not reset within 5s")
+
+    def reset_legacy_policy(self) -> None:
+        """Reproduce QWOP-RL's policy reset without a 400 ms pose probe.
+
+        The legacy Gym environment held R+space for one 100 ms action interval
+        and returned its initial observation immediately afterward.  Calling
+        :meth:`reset` would add the FSM harness's passive engine-motion probe,
+        moving a feedback policy roughly four training ticks away from its
+        reset-state distribution.  Construction has already verified that the
+        engine runs, so the expert recorder can safely use this narrower path.
+        """
+
+        self.release_all_keys()
+        self._clear_state_history()
+        for key in ("r", " "):
+            self._send_key(key, True)
+        time.sleep(0.1)
+        for key in (" ", "r"):
+            self._send_key(key, False)
+
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            state = self.read_state()
+            if not state.done and state.score_time < 0.5:
+                self._clear_state_history()
+                return
+            time.sleep(0.01)
+        raise RuntimeError("QWOP did not enter a fresh legacy-policy episode")
+
+    def _clear_state_history(self) -> None:
+        self._previous_features = None
+        self._previous_score_time = None

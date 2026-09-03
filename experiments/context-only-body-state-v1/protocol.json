@@ -1,0 +1,50 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "context-only-body-state-v1",
+  "condition": "context_only_body_state_v1",
+  "status": "offline_protocol_ready",
+  "claim_scope": "Application-level adaptation through frozen model context over a privileged, human-engineered body-state feature vocabulary. This is not learning from scratch and is not a pixels-only condition.",
+  "objective": {
+    "primary_metric": "upright_survival_s",
+    "direction": "increase",
+    "secondary_metrics": [
+      "distance_auc_m_s",
+      "max_forward_distance_m",
+      "net_distance_m"
+    ]
+  },
+  "initial_parent": {
+    "controller_id": "seed-neutral-v1",
+    "controller_path": "controllers/seed-neutral.json",
+    "controller_sha256": "7ee43fecf8a4cd3c44708b4214d3d4ea7f28d4316fa36feb0b74e9b5c1120c88"
+  },
+  "context_selection": {
+    "strategy": "explicit_record_ids_v1",
+    "ordering": "request_list_order",
+    "excluded_conditions": [
+      "prior_assisted"
+    ],
+    "automatic_retrieval": false
+  },
+  "proposal_policy": {
+    "seed": "one complete schema-valid controller when no parent is supplied",
+    "mutation": "one mechanically verified replace operation when a parent is supplied",
+    "harness_assigns_identity_and_provenance": true
+  },
+  "thinker_prompt": {
+    "version": "fsm_thinker_v1",
+    "path": "prompts/fsm_thinker_v1.txt",
+    "sha256": "5d85ee22d0b572cf9f79bdfd2e3be0082afd300d3bfaf0c33672365b38362645"
+  },
+  "thinker_transport": {
+    "status": "not_configured",
+    "model": null,
+    "provider": null,
+    "note": "Freeze provider, exact model revision, decoding settings, prompt version, and rendered context hash before making an API request."
+  },
+  "live_evaluation": {
+    "status": "not_authorized_or_run",
+    "promotion_rule": null,
+    "note": "Choose episode budget and promotion threshold only after measuring fixed-controller/reset variance."
+  }
+}

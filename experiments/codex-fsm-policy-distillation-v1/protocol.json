@@ -1,0 +1,99 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "codex-fsm-policy-distillation-v1",
+  "condition": "codex_agent_repository_assisted_v1",
+  "status": "external_teacher_bootstrap_ready",
+  "claim_scope": "Codex may inspect repository source, verified replay artifacts, and demonstrations from a pretrained QWOP-RL policy. This is an external-prior policy-distillation workflow, not context-only QWOP discovery and not evidence that an application-level LLM learned the gait unaided.",
+  "bootstrap": {
+    "controller_path": "controllers/baselines/qwop-rl-kuro-acer-lasso-v1.json",
+    "controller_sha256": "1772c849450f93567cc642c54392f77552ba3cb72e50487aaf282d483cebd52b",
+    "selection_record_path": "experiments/codex-fsm-policy-distillation-v1/bootstrap-selection.json",
+    "selection_record_sha256": "faf1b02f7cfbd4f4b5ff8a4aeb52609eca8b19f62c63ffc0b8744df16bf218d4",
+    "policy": "Clone this frozen 24-state train-derived, validation-ranked prefix-plus-loop controller as candidate 0001. Its first live evaluation establishes a policy-assisted baseline and makes no performance-improvement claim."
+  },
+  "teacher_prior": {
+    "condition": "external_rl_policy_demonstration_assisted",
+    "attribution_eligible": false,
+    "known_gait_prior": true,
+    "policy": "Kuro_Acer_39hr_self30hr",
+    "policy_kind": "acer",
+    "selection": "argmax_policy_logits",
+    "deterministic": true,
+    "checkpoint_sha256": "21f4b11dd1c6bbfcacddbe016575ec39d0b396a41d4cf3a822270906482179c1",
+    "source_run_dir": "runs/20260901-100529-expert-acer-kuro-acer-39hr-self30hr",
+    "source_expert_run_summary_sha256": "7267296cf3fab8325fc85d78cdb42eb77be226c9014196487a795026f58108d2",
+    "source_expert_manifest_sha256": "8138706435b3c20164dbf6a7ab9635dcefe614bf11133b4141e926897693b240",
+    "evidence_path": "experiments/codex-fsm-policy-distillation-v1/teacher-v3/evidence.json",
+    "evidence_sha256": "2d928951d54125fbe339e5230ae24d78b4e57540e8116db2a713f5949816715d",
+    "train_digest_path": "experiments/codex-fsm-policy-distillation-v1/teacher-v3/train_digest.json",
+    "train_digest_sha256": "a6186669f722e6e17bddfd9a482a8dbd7c28105f6cb49f66f89e5aa805df4a8d",
+    "splits": {
+      "train": [1, 2, 3, 4, 5, 6, 7, 8],
+      "validation": [9, 10],
+      "heldout": [11, 12]
+    },
+    "heldout_policy": "Never use episodes 11-12 during iterative authoring or population ranking. They are reserved for a separately predeclared final audit.",
+    "persistence_note": "Raw runs and derived teacher workspaces are ignored local artifacts and remain authoritative only in this checkout; their exact hashes are pinned here."
+  },
+  "offline_population": {
+    "authored_candidates_per_iteration": 4,
+    "candidate_roles": [
+      "conservative_parent_local_mutation",
+      "teacher_guard_distillation",
+      "phase_or_recovery_structure_alternative",
+      "simplification_or_timing_alternative"
+    ],
+    "timing_perturbation_deltas": [-1, 1],
+    "maximum_ranked_candidates": 64,
+    "search_splits": ["train", "validation"],
+    "heldout_used": false,
+    "ranking": "Validation lexicographic macro-F1, switch-F1, accuracy, negative segment-duration MAE, then lower controller complexity.",
+    "selection_policy": "Use replay only as a covariate-shift-prone screen. Synthesize or select exactly one bounded finalist for the normal live gate; do not claim replay score is game performance.",
+    "population_command": ".venv/bin/python main.py build-fsm-population --parent <parent-controller> --expert-run runs/20260901-100529-expert-acer-kuro-acer-39hr-self30hr --expected-expert-run-summary-sha256 7267296cf3fab8325fc85d78cdb42eb77be226c9014196487a795026f58108d2 --authored <draft-1> --authored <draft-2> --authored <draft-3> --authored <draft-4> --max-candidates 64 --output-dir experiments/codex-fsm-policy-distillation-v1/populations/<next-candidate-id>"
+  },
+  "durable_comparator": {
+    "controller_path": "controllers/baselines/codex-knee-scrape-0035.json",
+    "controller_sha256": "16645802919dfa032370662e346b40b7c2f15b6ade14b60cc2c324c5348e1bfd",
+    "source_candidate_id": "codex-fsm-0035",
+    "source_controller_sha256": "76b46532c148143cc8ba108e8338a1463085d7042f17db4011854552a3e02388",
+    "exploratory_median_net_distance_m": 59.991009,
+    "note": "The tracked copy preserves the behavior but has a different controller ID and therefore a different artifact hash. The metric is historical exploratory context, not a matched v1 policy-distillation comparison."
+  },
+  "authoring": {
+    "proposer_type": "codex_agent",
+    "prior_condition": "prior_assisted",
+    "attribution_eligible": false,
+    "maximum_pending_candidates": 1,
+    "candidate_policy": "At an author_child step, reason about four bounded drafts in parallel, rank them and their deterministic timing neighbors offline on frozen train/validation teacher states, then register exactly one evidence-backed finalist and wait for its complete live evaluation."
+  },
+  "evaluation": {
+    "required_episodes_per_candidate": 3,
+    "max_episode_secs": 30,
+    "maximum_tick_overrun_fraction": 0.2,
+    "maximum_p95_schedule_lateness_ms": 25,
+    "maximum_p95_action_interval_error_ms": 25,
+    "development_metric_order": [
+      "net_distance_m",
+      "max_forward_distance_m",
+      "distance_auc_m_s",
+      "upright_survival_s"
+    ],
+    "development_metric_minimum_deltas": {
+      "net_distance_m": 0.05,
+      "max_forward_distance_m": 0.05,
+      "distance_auc_m_s": 0.25,
+      "upright_survival_s": 0.25
+    },
+    "metric_comparison": "Lexicographically compare median live metrics in the declared order within an identical FSM-execution/game/environment cohort. Advance while a difference is inside the exploratory minimum delta; select on the first material difference. Re-run the unchanged incumbent before any cross-cohort selection.",
+    "formal_promotion_rule": null,
+    "note": "This is an exploratory development heuristic. Formal promotion requires a separately frozen matched comparison and a variance-calibrated margin."
+  },
+  "execution": {
+    "visible_browser": true,
+    "save_frames": false,
+    "model_api_calls": false,
+    "actor": "local_deterministic_fsm",
+    "tick_ms": 100,
+    "tick_overrun_tolerance_ms": 25
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "codex-fsm-authoring-v1",
+  "condition": "codex_agent_repository_assisted_v1",
+  "status": "exploratory_iterative_authoring_ready",
+  "claim_scope": "Codex may inspect repository source, tests, prior candidates, and verified local replay artifacts. This is a prior-assisted engineering workflow, not evidence that an application-level model learned QWOP from context alone.",
+  "bootstrap": {
+    "controller_path": "controllers/baselines/codex-oracle-alternating-v1.json",
+    "controller_sha256": "6cdfe90ca48a405e0a0eb63a39731427f3e4efac59ae5600a1ef8fb543625d60",
+    "policy": "Clone this frozen prior-assisted alternating controller as candidate 0001. Its first evaluation establishes a baseline and makes no improvement claim."
+  },
+  "authoring": {
+    "proposer_type": "codex_agent",
+    "prior_condition": "prior_assisted",
+    "attribution_eligible": false,
+    "maximum_pending_candidates": 1,
+    "candidate_policy": "Create one bounded declarative FSM from one measurable hypothesis, then wait for its complete evaluation before creating another."
+  },
+  "evaluation": {
+    "required_episodes_per_candidate": 3,
+    "max_episode_secs": 30,
+    "maximum_tick_overrun_fraction": 0.2,
+    "maximum_p95_schedule_lateness_ms": 25,
+    "maximum_p95_action_interval_error_ms": 25,
+    "development_metric_order": [
+      "net_distance_m",
+      "max_forward_distance_m",
+      "distance_auc_m_s",
+      "upright_survival_s"
+    ],
+    "development_metric_minimum_deltas": {
+      "net_distance_m": 0.05,
+      "max_forward_distance_m": 0.05,
+      "distance_auc_m_s": 0.25,
+      "upright_survival_s": 0.25
+    },
+    "metric_comparison": "Lexicographically compare median metrics in the declared order within an identical FSM-execution/game/environment cohort. Advance to the next metric while the difference is inside that metric's exploratory minimum delta; promote or reject on the first material difference, and keep the incumbent if none is material. When a pending child's run is in a different cohort, re-run the unchanged development incumbent under the child's cohort as a matched baseline before selection; never make a cross-cohort selection.",
+    "formal_promotion_rule": null,
+    "note": "The deterministic selection is only a development heuristic. Formal promotion needs a separately frozen matched comparison design and a variance-calibrated margin."
+  },
+  "execution": {
+    "visible_browser": true,
+    "save_frames": false,
+    "model_api_calls": false,
+    "actor": "local_deterministic_fsm",
+    "tick_ms": 100,
+    "tick_overrun_tolerance_ms": 25
+  }
+}

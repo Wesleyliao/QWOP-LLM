@@ -1,0 +1,43 @@
+{
+  "experiment_id": "codex-oracle-alternating-v1",
+  "created_at_utc": "2026-08-27T13:43:29Z",
+  "source_git_commit": "f60d926f95d6af196fe6dda6b4fd7ca87de7c7c2",
+  "source_tree_dirty": true,
+  "source_snapshot_status": "not_frozen_pre_run",
+  "attribution_eligible": false,
+  "controller_path": "controllers/baselines/codex-oracle-alternating-v1.json",
+  "controller_id": "codex-oracle-alternating-v1",
+  "controller_sha256": "6cdfe90ca48a405e0a0eb63a39731427f3e4efac59ae5600a1ef8fb543625d60",
+  "schema_version": 1,
+  "parent_controller": null,
+  "mutation": null,
+  "proposer_type": "codex_oracle",
+  "prior_condition": "prior_assisted",
+  "hypothesis": "A bounded alternating qp/wo rhythm with short coast phases can serve as an FSM expressiveness baseline, while foot-ahead guards can end each drive phase after the intended leg swap instead of relying only on elapsed ticks.",
+  "predicted_effect": "The controller should produce deterministic alternating key phases and observable guard/timeout traces; live distance or stability is unknown until explicitly evaluated.",
+  "validation": {
+    "status": "passed_offline",
+    "states": 4,
+    "transitions": 2,
+    "condition_nodes": 2,
+    "canonical_bytes": 703,
+    "reachable_states": [
+      "coast_left",
+      "coast_right",
+      "drive_left",
+      "drive_right"
+    ],
+    "key_masks": ["", "qp", "wo"],
+    "artifact_replay_test": "tests/test_controller_artifacts.py::test_codex_oracle_artifact_replay_covers_every_state_guard_and_timeout",
+    "synthetic_coverage": {
+      "all_states": true,
+      "all_guard_edges": true,
+      "all_timeout_edges": true,
+      "deterministic_replay": true
+    }
+  },
+  "live_evaluation": {
+    "status": "not_run",
+    "reason": "Live browser/game execution was intentionally excluded from this implementation pass. A future run must freeze this manifest and the runner-generated source snapshot before it can support attribution."
+  }
+}
