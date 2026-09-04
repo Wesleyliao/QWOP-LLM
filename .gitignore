@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+runs/
+# Mutable outer-loop workspaces; promote reviewed artifacts explicitly.
+experiments/*/ledger.jsonl
+experiments/*/thinker_requests/
+experiments/*/candidates/
+experiments/*/drafts/
+experiments/*/teacher*/
+experiments/*/populations/
+POLICY.md

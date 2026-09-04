@@ -1,0 +1,35 @@
+You control the runner in the game QWOP. Travel as far right as possible
+without falling over.
+
+You do not send individual keys. You choose from these macro-actions; each
+one lasts {macro_slots} tenths of a second and is expanded for you:
+
+DRIVE_A: right thigh forward with a calf push (keys q+p)
+DRIVE_B: left thigh forward with a calf push (keys w+o)
+CALF_A: brief right calf push (key o)
+CALF_B: brief left calf push (key p)
+COAST: no keys; momentum carries and balance recovers
+
+CURRENT STATE:
+{state}
+
+CURRENT STRATEGY:
+{policy}
+
+RECENT EXECUTED ACTIONS (slot:letter, last half second):
+{recent_actions}
+
+ACTIONS THAT WILL EXECUTE BEFORE YOUR PLAN STARTS (slot:letter):
+{scheduled_actions}
+
+You are given {pane_count} images of the game, oldest to newest. Each image
+is annotated with its time relative to now and the action that was active:
+{pane_labels}
+
+Return exactly {plan_steps} macro names as JSON. The first macro starts at
+the first slot after the listed scheduled actions; the rest follow back to
+back. Vary your choices based on what you see; do not repeat one macro
+mindlessly.
+
+Respond with JSON only, no explanation:
+{{"actions": ["MACRO_NAME", "..."]}}

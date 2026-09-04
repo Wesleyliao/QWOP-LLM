@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "controller_id": "codex-knee-scrape-0035",
+  "tick_ms": 100,
+  "initial_state": "start_left",
+  "states": {
+    "start_left": {
+      "keys": ["q", "o"],
+      "min_ticks": 2,
+      "max_ticks": 2,
+      "transitions": [],
+      "timeout_state": "coast_left"
+    },
+    "coast_left": {
+      "keys": [],
+      "min_ticks": 1,
+      "max_ticks": 2,
+      "transitions": [],
+      "timeout_state": "drive_right"
+    },
+    "drive_right": {
+      "keys": ["q", "p"],
+      "min_ticks": 3,
+      "max_ticks": 5,
+      "transitions": [
+        {
+          "to": "coast_right",
+          "when": {"feature": "pose.right_foot_ahead", "op": ">=", "value": 1}
+        }
+      ],
+      "timeout_state": "coast_right"
+    },
+    "coast_right": {
+      "keys": [],
+      "min_ticks": 1,
+      "max_ticks": 2,
+      "transitions": [],
+      "timeout_state": "drive_left"
+    },
+    "drive_left": {
+      "keys": ["q", "o"],
+      "min_ticks": 5,
+      "max_ticks": 5,
+      "transitions": [
+        {
+          "to": "coast_left",
+          "when": {"feature": "pose.left_foot_ahead", "op": ">=", "value": 1}
+        }
+      ],
+      "timeout_state": "coast_left"
+    }
+  }
+}

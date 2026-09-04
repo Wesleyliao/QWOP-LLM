@@ -1,0 +1,53 @@
+{
+  "bootstrap_selection_version": 1,
+  "condition": "external_rl_policy_demonstration_assisted",
+  "attribution_eligible": false,
+  "source_expert_run_summary_sha256": "7267296cf3fab8325fc85d78cdb42eb77be226c9014196487a795026f58108d2",
+  "source_train_digest_sha256": "a6186669f722e6e17bddfd9a482a8dbd7c28105f6cb49f66f89e5aa805df4a8d",
+  "source_population": {
+    "population_version": 2,
+    "report_path": "experiments/codex-fsm-policy-distillation-v1/populations/bootstrap-0002/population.json",
+    "report_sha256": "9f63e480625cb5d0cd48df2bf7a74de6157c3214742c59af2d330738f5625f85",
+    "parent_controller_path": "controllers/baselines/codex-knee-scrape-0035.json",
+    "parent_controller_sha256": "16645802919dfa032370662e346b40b7c2f15b6ade14b60cc2c324c5348e1bfd",
+    "teacher_lasso_candidates_requested": 32,
+    "maximum_ranked_candidates": 64,
+    "timing_deltas": [-1, 1],
+    "generation_split": "train",
+    "ranking_split": "validation",
+    "heldout_used": false
+  },
+  "selected": {
+    "source": "teacher_train_lasso_027",
+    "generated_controller_id": "teacher-lasso-e0001-s24-l12",
+    "generated_controller_sha256": "bcd36cf167e1ccc1a703d005e1ee1a269b2b5c943a6cfda0fb9f2a70559fadb6",
+    "behavior_sha256": "5c69b6490a15407d1ced3d369d868be01eb38b142a327d16cbe54fbbf0dd7141",
+    "validation_rank": 1,
+    "tracked_controller_path": "controllers/baselines/qwop-rl-kuro-acer-lasso-v1.json",
+    "tracked_controller_sha256": "1772c849450f93567cc642c54392f77552ba3cb72e50487aaf282d483cebd52b",
+    "tracked_identity_note": "The tracked copy changes only controller_id, so its artifact hash differs from the generated candidate while its controller behavior is identical.",
+    "complexity": {
+      "states": 24,
+      "transitions": 0,
+      "condition_nodes": 0,
+      "canonical_bytes_generated": 2532
+    },
+    "train_replay": {
+      "episodes": [1, 2, 3, 4, 5, 6, 7, 8],
+      "ticks": 1857,
+      "macro_f1": 0.34878184950113417,
+      "switch_f1": 0.22515212981744423,
+      "accuracy": 0.36348949919224555,
+      "segment_duration_mae_ticks": 2.521575984990619
+    },
+    "validation_replay": {
+      "episodes": [9, 10],
+      "ticks": 226,
+      "macro_f1": 0.6150854335104419,
+      "switch_f1": 0.52991452991453,
+      "accuracy": 0.6194690265486725,
+      "segment_duration_mae_ticks": 1.7142857142857142
+    }
+  },
+  "interpretation": "The selected lasso is an open-loop teacher-action baseline. Replay metrics are counterfactual imitation diagnostics under teacher observations, not live QWOP performance. No held-out trajectory or live FSM result was consulted."
+}

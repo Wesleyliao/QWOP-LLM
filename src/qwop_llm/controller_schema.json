@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qwop-llm.local/schemas/controller-v1.json",
+  "title": "QWOP bounded finite-state controller v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "controller_id",
+    "tick_ms",
+    "initial_state",
+    "states"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "controller_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tick_ms": {
+      "const": 100
+    },
+    "initial_state": {
+      "$ref": "#/$defs/state_name"
+    },
+    "states": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 32,
+      "propertyNames": {
+        "$ref": "#/$defs/state_name"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/state"
+      }
+    }
+  },
+  "$defs": {
+    "state_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keys",
+        "min_ticks",
+        "max_ticks",
+        "transitions",
+        "timeout_state"
+      ],
+      "properties": {
+        "keys": {
+          "enum": [
+            ["q", "w"],
+            ["w", "q"],
+            ["q", "o"],
+            ["o", "q"],
+            ["q", "p"],
+            ["p", "q"],
+            ["q"],
+            ["w", "o"],
+            ["o", "w"],
+            ["w", "p"],
+            ["p", "w"],
+            ["w"],
+            ["o", "p"],
+            ["p", "o"],
+            ["o"],
+            ["p"],
+            []
+          ]
+        },
+        "min_ticks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "max_ticks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "transitions": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/transition"
+          }
+        },
+        "timeout_state": {
+          "$ref": "#/$defs/state_name"
+        }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["to", "when"],
+      "properties": {
+        "to": {
+          "$ref": "#/$defs/state_name"
+        },
+        "when": {
+          "$ref": "#/$defs/condition"
+        }
+      }
+    },
+    "condition": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/comparison"
+        },
+        {
+          "$ref": "#/$defs/all_condition"
+        },
+        {
+          "$ref": "#/$defs/any_condition"
+        },
+        {
+          "$ref": "#/$defs/not_condition"
+        }
+      ]
+    },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["feature", "op", "value"],
+      "properties": {
+        "feature": {
+          "type": "string",
+          "minLength": 1
+        },
+        "op": {
+          "type": "string",
+          "enum": ["<", "<=", ">", ">=", "==", "!="]
+        },
+        "value": {
+          "type": "number"
+        }
+      }
+    },
+    "all_condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["all"],
+      "properties": {
+        "all": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/condition"
+          }
+        }
+      }
+    },
+    "any_condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["any"],
+      "properties": {
+        "any": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/condition"
+          }
+        }
+      }
+    },
+    "not_condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["not"],
+      "properties": {
+        "not": {
+          "$ref": "#/$defs/condition"
+        }
+      }
+    }
+  }
+}
